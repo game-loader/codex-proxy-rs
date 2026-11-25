@@ -274,6 +274,7 @@ impl ProviderAdmin for NewApiAdminProvider {
                 plan_type: None,
                 preserve_profile: true,
                 preserve_credential_state: false,
+                preserve_access_token_expiry: false,
                 provider_material: document_of(credential),
                 has_refresh_token: false,
                 access_token_expires_at: None,

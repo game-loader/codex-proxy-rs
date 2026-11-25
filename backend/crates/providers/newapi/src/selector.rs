@@ -9,7 +9,7 @@ use gateway_core::account::{
     ProviderAccountId, ProviderAccountStore,
 };
 use gateway_core::engine::AttemptContext;
-use gateway_core::engine::policy::AccountPolicyError;
+use gateway_core::engine::policy::{AccountPolicyError, AccountScheduleOwnership};
 use gateway_core::error::{ErrorSource, ProviderError, ProviderErrorKind};
 use gateway_core::provider_ports::{
     ProviderConcurrencyPool, ProviderLeaseAcquisition, ProviderLeaseGuard, ProviderLeasePort,
@@ -67,7 +67,7 @@ impl NewApiSelector {
         'refresh: loop {
             let mut accounts = self
                 .accounts
-                .list_for_provider(&self.provider_kind)
+                .list_for_provider(&self.provider_kind, false)
                 .await
                 .map_err(infrastructure)?;
             if diagnostic
@@ -156,27 +156,25 @@ impl NewApiSelector {
             let mut capacity_denied = false;
             loop {
                 selection_context.excluded_accounts = context.excluded_accounts().clone();
-                let selection = match context.request_policy_context() {
-                    Some(policy) => policy
-                        .select_account(
-                            context.attempt_index(),
-                            &self.provider_kind,
-                            Some(model.as_str()),
-                            &candidates,
-                            &mut selection_context,
-                        )
-                        .await
-                        .map_err(|error| match error {
-                            AccountPolicyError::StaleCandidate => None,
-                            AccountPolicyError::Filtered | AccountPolicyError::Rejected => {
-                                Some(not_sent(ProviderErrorKind::RequestPolicyDenied))
-                            }
-                            AccountPolicyError::Fault => {
-                                Some(not_sent(ProviderErrorKind::Unavailable))
-                            }
-                        }),
-                    None => Ok(AccountSelector.select(&candidates, &selection_context)),
-                };
+                let selection = context
+                    .select_account(
+                        &self.provider_kind,
+                        Some(model.as_str()),
+                        &candidates,
+                        &mut selection_context,
+                        AccountScheduleOwnership {
+                            pinned_account: context.required_account(),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(|error| match error {
+                        AccountPolicyError::StaleCandidate => None,
+                        AccountPolicyError::Filtered | AccountPolicyError::Rejected => {
+                            Some(not_sent(ProviderErrorKind::RequestPolicyDenied))
+                        }
+                        AccountPolicyError::Fault => Some(not_sent(ProviderErrorKind::Unavailable)),
+                    });
                 let selection = match selection {
                     Ok(selection) => selection,
                     Err(None) => continue 'refresh,

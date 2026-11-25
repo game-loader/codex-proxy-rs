@@ -5,6 +5,7 @@ import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
 import { defineConfig, loadEnv } from 'vite'
 import { codexInstallScripts } from './build/codex-install/index.ts'
+import { consoleBanner } from './build/console-banner.ts'
 import { pluginBridge } from './build/plugin-bridge.ts'
 
 export default defineConfig(({ mode }) => {
@@ -25,6 +26,7 @@ export default defineConfig(({ mode }) => {
       }),
       pluginBridge(),
       codexInstallScripts(),
+      consoleBanner(),
     ],
     resolve: {
       alias: {

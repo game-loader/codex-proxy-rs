@@ -68,7 +68,7 @@ impl NewApiCatalog {
     pub async fn synchronize(&self) -> Result<CatalogSnapshot, CatalogError> {
         let accounts = self
             .accounts
-            .list_for_provider(&self.provider_kind)
+            .list_for_provider(&self.provider_kind, false)
             .await
             .map_err(|_| CatalogError::Store)?;
         let accounts: Vec<ProviderAccount> = accounts

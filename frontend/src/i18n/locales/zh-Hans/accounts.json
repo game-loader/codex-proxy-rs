@@ -11,11 +11,11 @@
       "empty": "没有已观测的额度桶",
       "invalid": "请输入 1～100 的整数，留空表示不限制",
       "limit": "调度上限",
-      "warmup": "自动预热",
+      "warmup": "重置预热",
       "model": "预热模型",
       "modelPlaceholder": "选择模型",
       "invalidModel": "请输入有效的预热模型 ID",
-      "subtitle": "设置额度上限与重置后预热"
+      "subtitle": "设置额度上限与重置预热"
     },
     "quota": {
       "general": "通用额度",
@@ -116,7 +116,6 @@
         "failed": "测试连接失败",
         "modelRequired": "未选择模型",
         "browserUnsupported": "当前浏览器不支持连接测试",
-        "missingCompletion": "测试连接未返回完成事件",
         "invalidResponse": "测试响应解析失败",
         "disconnected": "测试连接已断开"
       },
@@ -140,7 +139,6 @@
     },
     "credentials": {
       "accountName": "账号名称",
-      "enterUpstreamName": "输入上游名称",
       "baseUrlHelp": "填写 API 前缀，接口路径会自动追加",
       "apiPrefix": "API 前缀",
       "apiKeyPlaceholder": "留空保留当前密钥",
@@ -149,7 +147,6 @@
       "transportLabel": "传输方式",
       "webSocketHelp": "WS 需要上游支持 Responses WebSocket",
       "messagesTransportHelp": "Messages 上游使用 HTTP/SSE",
-      "nameRequired": "请输入账号名称",
       "validation": {
         "urlLength": "上游 API 地址不能超过 2048 个字符",
         "urlFormat": "请输入不含认证、查询参数或片段的 HTTP 或 HTTPS 地址",
@@ -219,12 +216,13 @@
       "searchOrAddModels": "搜索或添加模型",
       "searchOrEnterId": "搜索模型或输入完整 ID",
       "addModel": "添加模型",
+      "addImageModels": "添加常用 OpenAI 生图模型",
       "customModels": "自定义",
       "availableModels": "可选模型",
       "upstreamCatalog": "上游目录",
       "selectAll": "全选",
       "deselectAll": "取消全选",
-      "addToDenylistHint": "保存后，此账号将拒绝该模型",
+      "addToDenylistHint": "添加并保存后将拒绝该模型",
       "loadingModel": "加载模型中",
       "noModels": "暂无模型",
       "selectOrAddAtLeastOneModel": "请至少选择或添加一个模型",
@@ -283,6 +281,7 @@
     "actions": {
       "deleteAccount": "删除账号",
       "moreActions": "更多操作",
+      "discoverPeer": "检测 CPR 互联",
       "disableScheduling": "停用",
       "enableScheduling": "启用",
       "refreshToken": "刷新令牌",
@@ -309,7 +308,7 @@
       "resetRefreshFailed": "额度已重置，但最新额度加载失败：{value}",
       "statusRestored": "账号状态已恢复",
       "staleAccount": "账号 {id} 的页面数据已失效，请重新选择",
-      "unsupportedProvider": "不支持的 Provider：{provider}"
+      "deletionResultUnknown": "删除结果未知，请核对账号列表"
     },
     "usage": {
       "call": "调用",
@@ -360,6 +359,7 @@
       "packageDescription": "粘贴或上传 CPR 账号包，一次导入多个平台账号",
       "oauthDescription": "通过浏览器授权导入 {label} 账号",
       "apiKeyDescription": "接入 Responses 或 Messages 协议上游",
+      "relayApiKeyDescription": "通过 HTTP/SSE 接入 Responses 中转",
       "pasteAccessTokenLineByLineIf": "逐行粘贴 Access Token，未包含 Refresh Token 时无法自动续期",
       "refreshTokenDescription": "逐行粘贴 Refresh Token，导入时将自动换取 Access Token",
       "accountSettings": "账号设置",

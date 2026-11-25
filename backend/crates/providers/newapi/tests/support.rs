@@ -128,12 +128,15 @@ impl ProviderAccountStore for StaticAccounts {
     async fn list_for_provider(
         &self,
         provider: &ProviderKind,
+        include_disabled: bool,
     ) -> Result<Vec<ProviderAccount>, StoreError> {
-        Ok(if provider == self.account.provider() {
-            vec![self.account.clone()]
-        } else {
-            Vec::new()
-        })
+        Ok(
+            if provider == self.account.provider() && (include_disabled || self.account.enabled()) {
+                vec![self.account.clone()]
+            } else {
+                Vec::new()
+            },
+        )
     }
 
     async fn list_for_provider_accounts(

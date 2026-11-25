@@ -20,16 +20,23 @@ export function resolveAccountCreatePresentation(input: {
   const modes = accountImportModes(provider)
   const available = isBatch || (form.mode === 'oauth' && Boolean(authorization.flow)) || modes.some(mode => mode.value === form.mode)
   let description = t('accounts.onboarding.jsonDescription')
-  if (isBatch)
+  if (isBatch) {
     description = t('accounts.onboarding.packageDescription')
-  else if (form.mode === 'oauth')
+  }
+  else if (form.mode === 'oauth') {
     description = t('accounts.onboarding.oauthDescription', { label })
-  else if (form.mode === 'api_key')
-    description = t('accounts.onboarding.apiKeyDescription')
-  else if (form.mode === 'access_token')
+  }
+  else if (form.mode === 'api_key') {
+    description = provider === 'newapi'
+      ? t('accounts.onboarding.relayApiKeyDescription')
+      : t('accounts.onboarding.apiKeyDescription')
+  }
+  else if (form.mode === 'access_token') {
     description = t('accounts.onboarding.pasteAccessTokenLineByLineIf')
-  else if (form.mode === 'refresh_token')
+  }
+  else if (form.mode === 'refresh_token') {
     description = t('accounts.onboarding.refreshTokenDescription')
+  }
 
   let canSubmit = available && !input.busy
   if (form.mode === 'oauth')
