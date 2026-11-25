@@ -2,7 +2,7 @@
 import { ZButton, ZIconButton, ZPageHeader, ZScrollbar } from '@codex-proxy/ui'
 import { ArrowLeft, Moon, Sun, Terminal } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
-import ApiKeyConfigModal from '@/components/ApiKeyConfigModal.vue'
+import ApiKeyConfigModal from '@/components/api-key-config-modal/index.vue'
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
 import UsageGuide from '@/components/usage-guide/index.vue'
 import { useThemeStore } from '@/stores/modules/theme'

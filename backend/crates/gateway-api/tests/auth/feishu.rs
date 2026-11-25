@@ -104,7 +104,7 @@ async fn app(tenant: &'static str, redirect_uri: &str) -> axum::Router {
     )
     .await;
     fixture.auth.enabled.store(true, Ordering::SeqCst);
-    crate::openai::api_router_with_admin(fixture.services)
+    crate::data_plane::api_router_with_admin(fixture.services)
 }
 
 fn set_cookies(response: &axum::response::Response) -> Vec<String> {
@@ -120,7 +120,7 @@ fn location(response: &axum::response::Response) -> &str {
     response.headers()[header::LOCATION].to_str().unwrap()
 }
 
-async fn authorize(app: &axum::Router) -> (String, String) {
+async fn authorize(app: &axum::Router, secure: bool) -> (String, String) {
     let response = app
         .clone()
         .oneshot(
@@ -135,6 +135,11 @@ async fn authorize(app: &axum::Router) -> (String, String) {
         .into_iter()
         .find(|cookie| cookie.starts_with("cpr_feishu_flow="))
         .expect("flow cookie");
+    assert!(flow.contains("Path=/api/auth/feishu; HttpOnly; SameSite=Lax"));
+    assert_eq!(
+        flow.split("; ").any(|attribute| attribute == "Secure"),
+        secure
+    );
     let pair = flow.split(';').next().unwrap().to_owned();
     let state = pair
         .trim_start_matches("cpr_feishu_flow=")
@@ -164,48 +169,51 @@ async fn callback(app: &axum::Router, cookie: &str, query: &str) -> axum::respon
 
 #[tokio::test]
 async fn authorize_sets_scoped_flow_cookie_and_callback_issues_key_session() {
-    let app = app(
-        "tenant-a",
-        "https://proxy.example.test/api/auth/feishu/callback",
-    )
-    .await;
-    let (flow, state) = authorize(&app).await;
+    for (redirect_uri, secure) in [
+        ("https://proxy.example.test/api/auth/feishu/callback", true),
+        ("http://127.0.0.1:8080/api/auth/feishu/callback", false),
+    ] {
+        let app = app("tenant-a", redirect_uri).await;
+        let (flow, state) = authorize(&app, secure).await;
 
-    let response = callback(&app, &flow, &format!("code=good-code&state={state}")).await;
+        let response = callback(&app, &flow, &format!("code=good-code&state={state}")).await;
 
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert_eq!(location(&response), "/key-usage");
-    let cookies = set_cookies(&response);
-    let session = cookies
-        .iter()
-        .find(|cookie| cookie.starts_with("cpr_session=session_"))
-        .expect("session cookie");
-    assert!(session.contains("Secure; HttpOnly; SameSite=Lax"));
-    assert!(cookies.iter().any(|cookie| {
-        cookie.starts_with("cpr_feishu_flow=;")
-            && cookie.contains("Path=/api/auth/feishu")
-            && cookie.contains("Max-Age=0")
-    }));
-    let status = app
-        .clone()
-        .oneshot(cookie_request(
-            Method::GET,
-            "/api/auth/status",
-            session.split(';').next().unwrap(),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        response_json(status).await["data"]["session"]["role"],
-        "key"
-    );
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), "/key-usage");
+        let cookies = set_cookies(&response);
+        let session = cookies
+            .iter()
+            .find(|cookie| cookie.starts_with("cpr_session=session_"))
+            .expect("session cookie");
+        assert!(session.contains("HttpOnly; SameSite=Lax"));
+        assert_eq!(
+            session.split("; ").any(|attribute| attribute == "Secure"),
+            secure
+        );
+        assert!(cookies.iter().any(|cookie| {
+            cookie.starts_with("cpr_feishu_flow=;")
+                && cookie.contains("Path=/api/auth/feishu")
+                && cookie.contains("Max-Age=0")
+        }));
+        let status = app
+            .oneshot(cookie_request(
+                Method::GET,
+                "/api/auth/status",
+                session.split(';').next().unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            response_json(status).await["data"]["session"]["role"],
+            "key"
+        );
+    }
 }
 
 #[tokio::test]
 async fn callback_rejects_mismatched_state_missing_flow_and_foreign_tenants() {
     let app_a = app("tenant-a", "http://127.0.0.1:8080/api/auth/feishu/callback").await;
-    let (flow, state) = authorize(&app_a).await;
-    assert!(!flow.contains("Secure"));
+    let (flow, state) = authorize(&app_a, false).await;
 
     for (cookie, query) in [
         (flow.as_str(), "code=good-code&state=forged".to_owned()),
@@ -224,7 +232,7 @@ async fn callback_rejects_mismatched_state_missing_flow_and_foreign_tenants() {
     assert_eq!(location(&rejected), "/login?feishu_error=denied");
 
     let foreign = app("tenant-b", "http://127.0.0.1:8080/api/auth/feishu/callback").await;
-    let (flow, state) = authorize(&foreign).await;
+    let (flow, state) = authorize(&foreign, false).await;
     let response = callback(&foreign, &flow, &format!("code=good-code&state={state}")).await;
     assert_eq!(location(&response), "/login?feishu_error=forbidden");
 }

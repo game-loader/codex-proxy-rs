@@ -10,8 +10,8 @@ use axum::{
 use gateway_admin::model::auth::{LoginCommand, LoginError};
 use serde::Deserialize;
 
-use super::{SessionState, set_session_cookie_with};
-use crate::session_cookie;
+use super::set_session_cookie_with;
+use crate::{SessionState, session};
 
 const FLOW_COOKIE: &str = "cpr_feishu_flow";
 const FLOW_PATH: &str = "/api/auth/feishu";
@@ -90,8 +90,8 @@ where
                 code_verifier,
             },
             peer.ip(),
-            session_cookie::refresh_value(&headers)
-                .or_else(|| session_cookie::value(&headers))
+            session::refresh_value(&headers)
+                .or_else(|| session::value(&headers))
                 .as_deref(),
         )
         .await;

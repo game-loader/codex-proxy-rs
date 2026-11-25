@@ -12,21 +12,16 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get, post},
 };
-use gateway_admin::{
-    AdminServices,
-    model::auth::{AuthSession, ChangePassword, LoginCommand, LoginError, SessionSubject},
+use gateway_admin::model::auth::{
+    AuthSession, ChangePassword, LoginCommand, LoginError, SessionSubject,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    SessionState,
     admin::{AdminEnvelope, AdminError, AdminJson, AdminResponse, wire::map_admin_service_error},
-    session_cookie,
+    session,
 };
-
-/// 控制面 HTTP adapter 消费同一组用例；权限由各入口服务端校验
-pub trait SessionState {
-    fn admin_services(&self) -> &AdminServices;
-}
 
 #[derive(Deserialize)]
 #[serde(tag = "mode", rename_all = "camelCase", deny_unknown_fields)]
@@ -143,8 +138,8 @@ where
         .login(
             payload.into(),
             peer.ip(),
-            session_cookie::refresh_value(&headers)
-                .or_else(|| session_cookie::value(&headers))
+            session::refresh_value(&headers)
+                .or_else(|| session::value(&headers))
                 .as_deref(),
         )
         .await
@@ -170,7 +165,7 @@ where
     let session = state
         .admin_services()
         .auth()
-        .session(session_cookie::value(&headers).as_deref())
+        .session(session::value(&headers).as_deref())
         .await
         .map_err(map_admin_service_error)?;
     Ok(session_response(session.as_ref()))
@@ -187,8 +182,8 @@ where
         .admin_services()
         .auth()
         .renew_session(
-            session_cookie::refresh_value(&headers).as_deref(),
-            session_cookie::value(&headers).as_deref(),
+            session::refresh_value(&headers).as_deref(),
+            session::value(&headers).as_deref(),
         )
         .await
         .map_err(map_admin_service_error)?;
@@ -216,7 +211,7 @@ fn set_session_cookie(
     headers: &HeaderMap,
     grant: &gateway_admin::model::auth::SessionGrant,
 ) -> Result<Response, AdminError> {
-    set_session_cookie_with(response, session_cookie::attributes(headers), grant)
+    set_session_cookie_with(response, session::attributes(headers), grant)
 }
 
 fn set_session_cookie_with(
@@ -227,14 +222,14 @@ fn set_session_cookie_with(
     append_cookie(
         &mut response,
         attributes,
-        session_cookie::NAME,
+        session::NAME,
         &grant.session_id,
         Some(grant.session.expires_at),
     )?;
     append_cookie(
         &mut response,
         attributes,
-        session_cookie::REFRESH_NAME,
+        session::REFRESH_NAME,
         grant.refresh_token.as_deref().unwrap_or_default(),
         grant
             .session
@@ -252,7 +247,7 @@ fn append_cookie(
     value: &str,
     expires_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<(), AdminError> {
-    let path = if name == session_cookie::REFRESH_NAME {
+    let path = if name == session::REFRESH_NAME {
         "/api/auth"
     } else {
         "/"
@@ -284,8 +279,7 @@ async fn logout<S>(State(state): State<S>, headers: HeaderMap) -> Result<Respons
 where
     S: SessionState + Send + Sync,
 {
-    if let Some(session_id) =
-        session_cookie::refresh_value(&headers).or_else(|| session_cookie::value(&headers))
+    if let Some(session_id) = session::refresh_value(&headers).or_else(|| session::value(&headers))
     {
         state
             .admin_services()
@@ -317,7 +311,7 @@ where
         .admin_services()
         .auth()
         .change_password(
-            session_cookie::value(&headers).as_deref(),
+            session::value(&headers).as_deref(),
             ChangePassword {
                 current_password: payload.current_password,
                 new_password: payload.new_password,
@@ -340,14 +334,9 @@ fn clear_session_cookie(
     mut response: Response,
     headers: &HeaderMap,
 ) -> Result<Response, AdminError> {
-    for name in [session_cookie::NAME, session_cookie::REFRESH_NAME] {
-        append_cookie(
-            &mut response,
-            session_cookie::attributes(headers),
-            name,
-            "",
-            None,
-        )?;
+    let attributes = session::attributes(headers);
+    for name in [session::NAME, session::REFRESH_NAME] {
+        append_cookie(&mut response, attributes, name, "", None)?;
     }
     Ok(response)
 }

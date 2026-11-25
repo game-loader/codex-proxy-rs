@@ -2,8 +2,8 @@
 import { ZButton, ZPageHeader } from '@codex-proxy/ui'
 import { KeyRound } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
+import { resolveServiceRootUrl } from '@/components/api-key-config-modal/client'
 import UsageGuide from '@/components/usage-guide/index.vue'
-import { resolveServiceRootUrl } from '@/utils/client'
 
 const { t } = useI18n({ useScope: 'global' })
 

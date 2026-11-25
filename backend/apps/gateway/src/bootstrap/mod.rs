@@ -34,6 +34,8 @@ pub enum BootstrapError {
     #[error(transparent)]
     NewApi(#[from] provider_newapi::NewApiInitializeError),
     #[error(transparent)]
+    Antigravity(#[from] provider_antigravity::ConfigError),
+    #[error(transparent)]
     Registry(#[from] gateway_core::engine::provider::RegistryError),
     #[error(transparent)]
     Core(#[from] gateway_core::CoreError),

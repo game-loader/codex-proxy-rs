@@ -5,9 +5,9 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { FEISHU_AUTHORIZE_URL, getLoginOptions } from '@/api'
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
+import { notification } from '@/plugins/notification'
 import { rememberFeishuStatusReturn } from '@/router/feishu-status-return'
 import { useAuthStore } from '@/stores/modules/auth'
-import { notification } from '@/utils/notification'
 
 import LoginBackground from './components/LoginBackground.vue'
 import LoginPanel from './components/LoginPanel.vue'

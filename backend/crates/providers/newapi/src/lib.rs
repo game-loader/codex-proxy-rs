@@ -5,42 +5,22 @@
 
 use std::sync::Arc;
 
-use gateway_admin::ports::provider::ProviderAdmin;
+use gateway_admin::ports::provider::{ProviderAdmin, ProviderBundle};
 use gateway_core::engine::provider::Provider;
 use gateway_core::provider_ports::ProviderStorePorts;
 use gateway_core::routing::ProviderKind;
 
 mod admin;
-mod canonical;
-mod catalog;
+mod billing;
 mod credential;
-mod http;
-mod pricing;
 mod provider;
-mod selector;
+mod transport;
 
-pub use canonical::{NewApiCanonicalDecoder, billing_breakdown};
-pub use catalog::parse_models;
+pub use billing::billing_breakdown;
 pub use credential::{AUTHENTICATION_KIND, NewApiCredential};
 pub use provider::PROVIDER_NAME;
-
-/// 初始化后交给组合根的能力集合
-pub struct ProviderBundle {
-    core_provider: Arc<dyn Provider>,
-    admin_provider: Arc<dyn ProviderAdmin>,
-}
-
-impl ProviderBundle {
-    #[must_use]
-    pub fn core_provider(&self) -> Arc<dyn Provider> {
-        Arc::clone(&self.core_provider)
-    }
-
-    #[must_use]
-    pub fn admin_provider(&self) -> Arc<dyn ProviderAdmin> {
-        Arc::clone(&self.admin_provider)
-    }
-}
+pub use provider::catalog::parse_models;
+pub use transport::NewApiCanonicalDecoder;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NewApiInitializeError {
@@ -54,11 +34,11 @@ pub fn initialize(ports: &ProviderStorePorts) -> Result<ProviderBundle, NewApiIn
         ProviderKind::new(PROVIDER_NAME).map_err(|_| NewApiInitializeError::ProviderKind)?;
     let accounts = ports.accounts();
     let account_feedback = ports.account_feedback();
-    let catalog = Arc::new(catalog::NewApiCatalog::new(
+    let catalog = Arc::new(provider::catalog::NewApiCatalog::new(
         provider_kind.clone(),
         Arc::clone(&accounts),
     ));
-    let selector = selector::NewApiSelector::new(
+    let selector = credential::NewApiSelector::new(
         provider_kind.clone(),
         Arc::clone(&accounts),
         ports.leases(),
@@ -75,7 +55,8 @@ pub fn initialize(ports: &ProviderStorePorts) -> Result<ProviderBundle, NewApiIn
         catalog,
     ));
     Ok(ProviderBundle {
-        core_provider,
-        admin_provider,
+        core: core_provider,
+        admin: admin_provider,
+        workers: Vec::new(),
     })
 }

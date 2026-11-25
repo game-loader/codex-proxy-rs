@@ -1,7 +1,7 @@
 //! new-api Provider 测试入口
 
-mod canonical;
+mod billing;
 mod credential;
-mod pricing;
 mod provider;
 mod support;
+mod transport;

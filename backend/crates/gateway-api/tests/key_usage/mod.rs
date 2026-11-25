@@ -9,7 +9,8 @@ use axum::{
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use gateway_admin::model::observability::{
-    RequestHealth, RequestMetrics, RequestOutcome, UsageRecordStatus,
+    CostCoverage, CurrencyCost, DiagnosticObservation, DiagnosticsObservation, RequestHealth,
+    RequestMetrics, RequestOutcome, UsageRecordStatus,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
@@ -59,7 +60,7 @@ async fn get(app: &Router, resource: &str, suffix: &str, cookie: &str) -> Respon
 #[tokio::test]
 async fn version_exposes_only_build_identifiers_for_key_sessions() {
     let fixture = fixtures::fixture().await;
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let cookie = login(&app, "key").await;
     let response = get(&app, "version", "", &cookie).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -86,7 +87,7 @@ async fn version_exposes_only_build_identifiers_for_key_sessions() {
 #[tokio::test]
 async fn status_requires_an_enabled_key_browser_session() {
     let fixture = fixtures::fixture().await;
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let key = login(&app, "key").await;
     let expired = login(&app, "key").await;
     fixture.auth.set_session_expiry(
@@ -143,7 +144,7 @@ async fn status_requires_an_enabled_key_browser_session() {
 #[tokio::test]
 async fn status_uses_a_rolling_global_window_and_preserves_unavailable_results() {
     let fixture = fixtures::fixture().await;
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let key = login(&app, "key").await;
     assert_eq!(
         get(&app, "status", "?startTime=2026-09-01T00:00:00Z", &key)
@@ -181,7 +182,7 @@ async fn status_uses_a_rolling_global_window_and_preserves_unavailable_results()
 #[tokio::test]
 async fn config_reveals_only_the_session_keys_name_and_plaintext() {
     let fixture = fixtures::fixture().await;
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let cookie = login(&app, "key").await;
     let response = get(&app, "config", "", &cookie).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -205,7 +206,7 @@ async fn config_reveals_only_the_session_keys_name_and_plaintext() {
 #[tokio::test]
 async fn config_rejects_caller_selected_scope() {
     let fixture = fixtures::fixture().await;
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let cookie = login(&app, "key").await;
     for query in [
         "?keyId=other",
@@ -222,7 +223,7 @@ async fn config_rejects_caller_selected_scope() {
 #[tokio::test]
 async fn config_does_not_reveal_disabled_or_other_keys() {
     let fixture = fixtures::fixture().await;
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let cookie = login(&app, "key").await;
     {
         let mut key = fixture.client_key.lock().unwrap();
@@ -262,7 +263,7 @@ async fn overview_scopes_every_query_and_projects_only_key_visible_fields() {
     let fixture = fixtures::fixture().await;
     fixture.observations.lock().unwrap().trend.as_mut().unwrap()[0].bucket_start =
         "2026-09-01T04:30:00Z".parse().unwrap();
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let cookie = login(&app, "key").await;
     let response = get(&app, "overview", "&model=%20coding%20", &cookie).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -352,9 +353,64 @@ async fn overview_scopes_every_query_and_projects_only_key_visible_fields() {
 }
 
 #[tokio::test]
+async fn model_costs_use_the_session_key_and_requested_model_filter() {
+    let fixture = fixtures::fixture().await;
+    *fixture.diagnostics.lock().unwrap() = DiagnosticsObservation {
+        total_request_count: 3,
+        items: vec![DiagnosticObservation {
+            key: "coding".to_owned(),
+            name: "private-sentinel".to_owned(),
+            account_provider_kind: None,
+            account_authentication_kind: None,
+            account_plan_type: None,
+            request_count: 2,
+            success_count: 2,
+            failure_count: 0,
+            attempt_count: 2,
+            total_tokens: 0,
+            average_latency_ms: None,
+            latency_p95_ms: None,
+            first_token_p95_ms: None,
+            cancelled_count: 0,
+            incomplete_count: 0,
+            caller_error_count: 0,
+            retry_count: 0,
+            retried_request_count: 0,
+            cost_coverage: CostCoverage {
+                calculated_count: 1,
+                unavailable_count: 1,
+                ..Default::default()
+            },
+            costs: vec![CurrencyCost {
+                currency: "USD".to_owned(),
+                amount: "0.123456".parse().unwrap(),
+            }],
+        }],
+        ..Default::default()
+    };
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
+    let cookie = login(&app, "key").await;
+    let response = get(&app, "model-costs", "&model=%20coding%20", &cookie).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response_json(response).await["data"],
+        json!({
+            "items": [{"model": "coding", "costUsd": "0.123456", "costIncomplete": true}],
+            "truncated": true,
+        })
+    );
+    let observations = fixture.observations.lock().unwrap();
+    let [filter] = observations.diagnostic_filters.as_slice() else {
+        panic!("expected one model cost lookup");
+    };
+    assert_eq!(filter.client_api_key_ref.as_deref(), Some("key-42"));
+    assert_eq!(filter.model_contains.as_deref(), Some("coding"));
+}
+
+#[tokio::test]
 async fn records_keep_pagination_and_hide_admin_and_upstream_data() {
     let fixture = fixtures::fixture().await;
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let cookie = login(&app, "key").await;
     for (kind, outcome) in [
         ("success", RequestOutcome::Succeeded),
@@ -471,7 +527,7 @@ async fn failed_records_without_usage_keep_token_and_billing_details_unknown() {
         record.total_tokens = None;
         record.billing = None;
     }
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let cookie = login(&app, "key").await;
     let response = get(&app, "records", "&kind=error", &cookie).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -486,7 +542,7 @@ async fn failed_records_without_usage_keep_token_and_billing_details_unknown() {
 #[tokio::test]
 async fn missing_admin_and_revoked_sessions_cannot_read_key_usage() {
     let fixture = fixtures::fixture().await;
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let admin = login(&app, "admin").await;
     let key = login(&app, "key").await;
     for resource in ["overview", "model-costs", "records", "config", "version"] {
@@ -504,14 +560,16 @@ async fn missing_admin_and_revoked_sessions_cannot_read_key_usage() {
         assert_eq!(response_json(response).await["code"], 40101);
         fixture.auth.enabled.store(true, Ordering::SeqCst);
     }
-    assert!(fixture.observations.lock().unwrap().records.is_empty());
-    assert!(fixture.observations.lock().unwrap().summaries.is_empty());
+    let observations = fixture.observations.lock().unwrap();
+    assert!(observations.records.is_empty());
+    assert!(observations.summaries.is_empty());
+    assert!(observations.diagnostic_filters.is_empty());
 }
 
 #[tokio::test]
 async fn unknown_scope_fields_and_unbounded_queries_are_rejected() {
     let fixture = fixtures::fixture().await;
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let cookie = login(&app, "key").await;
     for resource in ["overview", "model-costs", "records"] {
         for extra in [
@@ -568,7 +626,7 @@ async fn unknown_scope_fields_and_unbounded_queries_are_rejected() {
 #[tokio::test]
 async fn empty_usage_has_zero_cost_but_unknown_pricing_stays_unknown() {
     let fixture = fixtures::fixture().await;
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let cookie = login(&app, "key").await;
     for requests in [0, 2] {
         {
@@ -600,7 +658,7 @@ async fn empty_usage_has_zero_cost_but_unknown_pricing_stays_unknown() {
 #[tokio::test]
 async fn overview_does_not_mask_missing_keys_or_unavailable_observations() {
     let fixture = fixtures::fixture().await;
-    let app = crate::openai::api_router_with_admin(fixture.services.clone());
+    let app = crate::data_plane::api_router_with_admin(fixture.services.clone());
     let cookie = login(&app, "key").await;
     fixture.observations.lock().unwrap().summary = None;
     assert_eq!(
@@ -617,7 +675,7 @@ async fn overview_does_not_mask_missing_keys_or_unavailable_observations() {
 #[tokio::test]
 async fn namespace_errors_remain_json_and_uncacheable() {
     let fixture = fixtures::fixture().await;
-    let app = crate::openai::api_router_with_admin(fixture.services);
+    let app = crate::data_plane::api_router_with_admin(fixture.services);
     for (method, path, status) in [
         (Method::GET, "/api/key-usage/missing", StatusCode::NOT_FOUND),
         (

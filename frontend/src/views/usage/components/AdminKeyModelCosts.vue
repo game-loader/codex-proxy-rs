@@ -4,7 +4,7 @@ import { ZSelect } from '@codex-proxy/ui'
 import { onMounted, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getAdminKeyModelCosts, getApiKeys } from '@/api'
-import UsageModelCosts from '@/components/usage/UsageModelCosts.vue'
+import UsageModelCosts from '@/components/usage-records-table/UsageModelCosts.vue'
 import { useRequestState } from '@/composables/useRequestState'
 
 const props = defineProps<{
