@@ -3,6 +3,7 @@ import type {
   PluginManagementPage,
   PluginManagementResource,
   PluginManagementView,
+  PluginPageScope,
 } from '@/api'
 import { getThemeVarName, themeTokenNames } from '@codex-proxy/ui/theme'
 import { generate, parse, walk } from 'css-tree'
@@ -64,9 +65,10 @@ export async function assemblePluginManagementPage(
   theme: PluginFrameTheme,
   viewportHeight: number,
   signal: AbortSignal,
+  scope: PluginPageScope,
 ): Promise<AssembledPluginPage> {
   validateView(view, page)
-  const resources = await loadResources(view, signal)
+  const resources = await loadResources(view, signal, scope)
   if (signal.aborted)
     throw new DOMException('Aborted', 'AbortError')
 
@@ -116,6 +118,7 @@ export async function assemblePluginManagementPage(
     parentOrigin,
     theme,
     viewportHeight,
+    readOnly: scope === 'key',
     resourceUrls: Object.fromEntries(resourceUrls),
   }))
   return {
@@ -159,7 +162,7 @@ function validateView(view: PluginManagementView, page: PluginManagementPage) {
     throw new Error(t('plugins.frame.pageChanged'))
 }
 
-async function loadResources(view: PluginManagementView, signal: AbortSignal) {
+async function loadResources(view: PluginManagementView, signal: AbortSignal, scope: PluginPageScope) {
   const resources = new Map<string, LoadedResource>()
   let cursor = 0
   let total = 0
@@ -172,7 +175,7 @@ async function loadResources(view: PluginManagementView, signal: AbortSignal) {
         const descriptor = view.resources[cursor++]
         if (!descriptor)
           return
-        const response = await getPluginManagementResource(view.target, descriptor.path, { signal, silent: true })
+        const response = await getPluginManagementResource(view.target, descriptor.path, { signal, silent: true }, scope)
         if (response.status < 200 || response.status >= 300)
           throw new Error(t('plugins.frame.pluginAssetReturnedHttp', { status: response.status }))
         if (contentType(response.contentType) !== contentType(descriptor.contentType))
@@ -472,6 +475,7 @@ function createBridgeScript(input: {
   parentOrigin: string
   theme: PluginFrameTheme
   viewportHeight: number
+  readOnly: boolean
   resourceUrls: Record<string, string>
 }) {
   const initial = JSON.stringify({
@@ -480,6 +484,7 @@ function createBridgeScript(input: {
     channel: input.channel,
     session: input.session,
     parentOrigin: input.parentOrigin,
+    readOnly: input.readOnly,
     plugin: { name: input.view.name },
     page: { id: input.page.id, title: input.page.title },
     theme: input.theme,

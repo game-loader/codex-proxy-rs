@@ -4,15 +4,25 @@ import type { PluginManagementView } from '@/api'
 import { ZButton, ZCard, ZEmpty, ZTag } from '@codex-proxy/ui'
 
 import { Blocks, ExternalLink } from '@lucide/vue'
-import { computed } from 'vue'
+import { computed, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { pluginPageLocation, shortPluginInstanceId } from '@/router/plugin'
+import PluginPageAccessDialog from './PluginPageAccessDialog.vue'
 
 const props = defineProps<{
   views: PluginManagementView[]
   loading: boolean
 }>()
+
+const emit = defineEmits<{ refresh: [] }>()
+const accessView = shallowRef<PluginManagementView>()
+const accessOpen = shallowRef(false)
+
+function editAccess(view: PluginManagementView) {
+  accessView.value = view
+  accessOpen.value = true
+}
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -68,13 +78,25 @@ function openView(view: PluginManagementView) {
           {{ view.pages.map(page => page.title).join('、') }}
         </p>
 
-        <ZButton class="mt-auto self-start" size="small" @click="openView(view)">
-          <template #icon>
-            <ExternalLink class="size-3.5" />
-          </template>
-          {{ t('plugins.extensions.openPage') }}
-        </ZButton>
+        <div class="mt-auto flex flex-wrap gap-2">
+          <ZButton size="small" @click="openView(view)">
+            <template #icon>
+              <ExternalLink class="size-3.5" />
+            </template>
+            {{ t('plugins.extensions.openPage') }}
+          </ZButton>
+          <ZButton size="small" @click="editAccess(view)">
+            {{ t('plugins.pageAccess.title') }}
+          </ZButton>
+        </div>
       </ZCard>
     </div>
+    <PluginPageAccessDialog
+      v-if="accessView"
+      :key="accessView.target.instanceId"
+      v-model="accessOpen"
+      :view="accessView"
+      @reload="emit('refresh')"
+    />
   </div>
 </template>

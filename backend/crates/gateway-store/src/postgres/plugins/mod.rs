@@ -4,6 +4,7 @@ mod artifacts;
 mod credentials;
 mod instances;
 mod mutation;
+mod page_access;
 mod resources;
 mod sources;
 mod state;

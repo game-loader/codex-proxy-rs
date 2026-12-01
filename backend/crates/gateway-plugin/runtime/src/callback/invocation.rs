@@ -134,6 +134,15 @@ impl PluginCallbacks {
         self.prepare_scope(context, proxy, request)
     }
 
+    pub(crate) fn prepare_key_read(
+        &self,
+        context: &CallContext,
+    ) -> Result<Arc<CallbackScope>, PluginFault> {
+        let mut scope = CallbackScope::for_call(context);
+        scope.key_read = true;
+        self.register_scope(context, scope)
+    }
+
     pub(crate) fn prepare_command_line(
         &self,
         context: &CallContext,

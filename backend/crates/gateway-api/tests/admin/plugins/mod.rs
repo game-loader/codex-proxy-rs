@@ -15,6 +15,10 @@ use gateway_admin::{
             InspectedPluginArtifact, InstalledPluginArtifact, PluginArtifactIcon,
             PluginArtifactIconResource, PluginArtifactMetadata, PluginArtifactMutation,
             PluginIconTheme, PluginSource,
+            management::{
+                KeyPluginPageAccess, PluginManagementRoute, PluginManagementTarget,
+                PluginManagementView, PluginPageAccess,
+            },
             state::{
                 ApplyPluginStateMigration, DeletePluginState, PluginStateConfiguration,
                 PluginStateMigrationBatch, PluginStateOwner, PluginStateOwnerRequest,
@@ -537,6 +541,7 @@ async fn plugin_mutations_require_admin_and_validate_json_on_static_post_routes(
 
 #[derive(Default)]
 pub(super) struct TestPluginPorts {
+    page_access: std::sync::Mutex<Option<PluginPageAccess>>,
     instances:
         std::sync::Mutex<Option<Vec<gateway_admin::model::plugins::instances::PluginInstance>>>,
 }
@@ -578,7 +583,31 @@ impl gateway_admin::ports::plugin_management::PluginManagement for TestPluginPor
         _: &gateway_core::routing::extensions::ExtensionSetReference,
     ) -> Result<Vec<gateway_admin::model::plugins::management::PluginManagementView>, AdminError>
     {
-        Ok(Vec::new())
+        if self.page_access.lock().unwrap().is_none() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![PluginManagementView {
+            target: management::key_target(),
+            name: "ranking".into(),
+            configuration_schema: serde_json::json!({"private":true}),
+            pages: vec![],
+            routes: ["ranking", "unselected"]
+                .into_iter()
+                .map(|path| PluginManagementRoute {
+                    method: "GET".into(),
+                    path: path.into(),
+                    request_content_types: vec![],
+                    response_content_types: vec!["application/json".into(), "text/html".into()],
+                })
+                .collect(),
+            resources: vec![],
+            callbacks: vec![
+                gateway_admin::model::plugins::management::PluginManagementCallback {
+                    path: "oauth".into(),
+                    response_content_types: vec!["text/html".into()],
+                },
+            ],
+        }])
     }
     async fn resource(
         &self,
@@ -593,6 +622,16 @@ impl gateway_admin::ports::plugin_management::PluginManagement for TestPluginPor
         }
         Ok(management::resource_fixture(path))
     }
+    async fn handle_key_read(
+        &self,
+        published: &gateway_core::routing::extensions::ExtensionSetReference,
+        target: &gateway_admin::model::plugins::management::PluginManagementTarget,
+        request: gateway_admin::model::plugins::management::PluginManagementRequest,
+    ) -> Result<gateway_admin::model::plugins::management::PluginManagementResponse, AdminError>
+    {
+        self.handle(published, target, request).await
+    }
+
     async fn handle(
         &self,
         _: &gateway_core::routing::extensions::ExtensionSetReference,
@@ -600,6 +639,41 @@ impl gateway_admin::ports::plugin_management::PluginManagement for TestPluginPor
         request: gateway_admin::model::plugins::management::PluginManagementRequest,
     ) -> Result<gateway_admin::model::plugins::management::PluginManagementResponse, AdminError>
     {
+        if request.path == "ranking" {
+            assert!(request.headers.is_empty());
+            assert!(request.request_context.is_none());
+            assert!(request.content_type.is_none());
+            assert!(request.body.is_empty());
+            assert_eq!(request.method, "GET");
+            let mut response = management::resource_fixture("api/echo");
+            response.content_type = "application/json".into();
+            response.body = Arc::from(b"{\"rows\":[]}".as_slice());
+            match request.query.as_str() {
+                "response=html" => response.content_type = "text/html".into(),
+                "response=redirect" => response.status = 302,
+                "response=non-json" => response.body = Arc::from(b"<html>".as_slice()),
+                "period=day" => {}
+                _ => panic!("unexpected query"),
+            }
+            response.headers = [
+                ("set-cookie", "cpr_session=unexpected"),
+                ("location", "/api/admin/plugins/extensions"),
+                ("refresh", "0; url=/api/admin/plugins/extensions"),
+                ("content-type", "text/javascript"),
+                ("content-security-policy", "default-src *"),
+                ("cache-control", "public"),
+                ("x-cpr-plugin-response", "0"),
+            ]
+            .into_iter()
+            .map(|(name, value)| {
+                gateway_core::engine::middleware::MiddlewareHeader::new(
+                    name,
+                    bytes::Bytes::from_static(value.as_bytes()),
+                )
+            })
+            .collect();
+            return Ok(response);
+        }
         let mut response = management::resource_fixture("api/echo");
         response.headers = request.headers;
         Ok(response)
@@ -808,6 +882,45 @@ impl PluginStateStore for TestPluginPorts {
 
 #[async_trait]
 impl PluginStore for TestPluginPorts {
+    async fn plugin_page_access(&self, _: &str) -> AdminStoreResult<PluginPageAccess> {
+        Ok(self.page_access.lock().unwrap().clone().unwrap())
+    }
+
+    async fn replace_plugin_page_access(
+        &self,
+        _: &str,
+        access: &PluginPageAccess,
+        _: Option<u64>,
+        _: &MutationContext,
+    ) -> AdminStoreResult<()> {
+        *self.page_access.lock().unwrap() = Some(access.clone());
+        Ok(())
+    }
+
+    async fn key_plugin_page_access(
+        &self,
+        key: &gateway_core::policy::ClientApiKeyId,
+        target: Option<&PluginManagementTarget>,
+        path: Option<&str>,
+    ) -> AdminStoreResult<Vec<KeyPluginPageAccess>> {
+        let Some(access) = self.page_access.lock().unwrap().clone() else {
+            return Ok(vec![]);
+        };
+        let current = management::key_target();
+        if key.as_str() == "key-42"
+            && !access.group_ids.is_empty()
+            && target.is_none_or(|target| target == &current)
+            && path.is_none_or(|path| access.read_paths.iter().any(|allowed| allowed == path))
+        {
+            Ok(vec![KeyPluginPageAccess {
+                target: current,
+                read_paths: access.read_paths,
+            }])
+        } else {
+            Ok(vec![])
+        }
+    }
+
     async fn management_target_is_current(
         &self,
         target: &gateway_admin::model::plugins::management::PluginManagementTarget,

@@ -2,6 +2,9 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use crate::model::plugins::management::{
+    KeyPluginPageAccess, PluginManagementTarget, PluginPageAccess,
+};
 use async_trait::async_trait;
 
 use super::store::AdminStoreResult;
@@ -234,6 +237,22 @@ pub trait PluginPackageInspector: Send + Sync {
 
 #[async_trait]
 pub trait PluginStore: Send + Sync {
+    async fn plugin_page_access(&self, id: &str) -> AdminStoreResult<PluginPageAccess>;
+    async fn replace_plugin_page_access(
+        &self,
+        id: &str,
+        access: &PluginPageAccess,
+        expected_revision: Option<u64>,
+        context: &MutationContext,
+    ) -> AdminStoreResult<()>;
+    /// 一次读取显式启用的成员关系、制品授权与精确目标
+    async fn key_plugin_page_access(
+        &self,
+        key_id: &gateway_core::policy::ClientApiKeyId,
+        target: Option<&PluginManagementTarget>,
+        read_path: Option<&str>,
+    ) -> AdminStoreResult<Vec<KeyPluginPageAccess>>;
+
     /// 只复核精确管理目标的启用、接受事实和版本，不读取实例配置或密钥
     async fn management_target_is_current(
         &self,

@@ -740,12 +740,15 @@ keep、replace 或 delete；全部完成后宿主才原子提交新配置与状�
 回调签发 1–600 秒的一次性地址；`resourceUrl(path)` 只解析同一制品已注册的非 HTML 资源。`theme` 为当前
 `light` / `dark` 值，变化时触发 `codex-proxy-themechange`。管理请求不能指定其他实例、制品、版本、URL 或请求 header
 
+管理员可将同一页面共享给指定 Key 分组。Key 页面保留主题与静态资源能力，`request` 只接受授权的 JSON GET 路径。
+双用途页面应先检查 `models`、`callbackTicket` 和 `openExternal` 是否存在，再展示对应操作。授权合同见 [Key 用量插件页面](../../../../../docs/api.md#123-key-用量插件页面)
+
 需要跳转到外部页面时，在插件页面的用户点击处理器中调用 `openExternal(url): Promise<void>`。
 地址必须是绝对 HTTPS URL，不能包含用户名或密码。宿主展示目标主机名和非默认端口，管理员可打开新标签页、复制链接或取消。
 Promise 成功只表示宿主已接受确认请求，不代表链接已打开；无用户操作、地址无效或已有链接待确认时，请求会被拒绝。
 切换页面会关闭确认框。插件需要适配缺少此方法的宿主时，先检查 `typeof window.codexProxyPlugin.openExternal === 'function'`
 
-普通模型请求使用标准 `Response` 接口：
+管理页面的普通模型请求使用标准 `Response` 接口：
 
 ```ts
 interface PluginModelsBridge {

@@ -18,6 +18,7 @@ use crate::{
     session,
 };
 
+mod plugins;
 mod presenter;
 mod query;
 
@@ -26,6 +27,7 @@ where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
+        .merge(plugins::router())
         .route("/api/key-usage/version", get(version::<S>))
         .route("/api/key-usage/status", get(status::<S>))
         .route("/api/key-usage/config", get(config::<S>))

@@ -919,3 +919,289 @@ async fn public_callback_rejects_head_missing_duplicate_state_and_body_before_di
         assert_eq!(response.status(), expected, "{method} {query}");
     }
 }
+
+pub(super) fn key_target() -> gateway_admin::model::plugins::management::PluginManagementTarget {
+    gateway_admin::model::plugins::management::PluginManagementTarget {
+        instance_id: "plugin-instance-diagnostic".into(),
+        artifact_sha256: "a".repeat(64),
+        revision: 7,
+    }
+}
+
+#[tokio::test]
+async fn key_plugin_page_access_limits_identity_targets_methods_and_browser_responses() {
+    use axum::{body::to_bytes, http::header};
+    use gateway_admin::model::auth::{
+        AdminPrincipal, AdminRequestContext, AuthSession, SessionSubject,
+    };
+    use gateway_admin::model::plugins::management::PluginPageAccess;
+    use serde_json::json;
+
+    let fixture = published_fixture().await;
+    fixture.auth.enabled.store(true, Ordering::SeqCst);
+    for key in ["key-42", "wrong-key"] {
+        fixture.auth.sessions.lock().unwrap().insert(
+            key.into(),
+            AuthSession {
+                subject: SessionSubject::Key {
+                    client_key_id: ClientApiKeyId::new(key).unwrap(),
+                },
+                expires_at: chrono::Utc::now() + chrono::TimeDelta::hours(1),
+                renewal: None,
+                absolute_expires_at: None,
+            },
+        );
+    }
+    let target = key_target();
+    *fixture.plugin_ports.page_access.lock().unwrap() = Some(PluginPageAccess {
+        artifact_sha256: target.artifact_sha256.clone(),
+        group_ids: vec![],
+        read_paths: vec![],
+    });
+    let app = crate::data_plane::api_router_with_admin_and_execution(
+        fixture.services.clone(),
+        ModelExecution::new(ModelReply::Complete),
+    );
+    let directory = "/api/key-usage/plugins/extensions";
+    let base = format!(
+        "{directory}/{}/{}/{}",
+        target.instance_id, target.artifact_sha256, target.revision
+    );
+    let admin = "/api/admin/plugins/instances/page-access";
+    let send = |method: &'static str, uri: String, session: &'static str, body: Body| {
+        app.clone().oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("cookie", format!("cpr_session={session}"))
+                .header("x-request-id", "test-page-grant")
+                .header("authorization", "Bearer ambient-header")
+                .header("content-type", "application/json")
+                .body(body)
+                .unwrap(),
+        )
+    };
+    let response = send("GET", directory.into(), "key-42", Body::empty())
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::support::response_json(response).await["data"],
+        json!([])
+    );
+
+    let grant = |paths: &[&str]| {
+        Body::from(
+            json!({
+                "id": target.instance_id,
+                "artifactSha256": target.artifact_sha256,
+                "groupIds": ["group"],
+                "readPaths": paths,
+            })
+            .to_string(),
+        )
+    };
+    let response = send("POST", admin.into(), "key-42", grant(&["ranking"]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let mut internal = Request::get(format!("{admin}?id={}", target.instance_id))
+        .body(Body::empty())
+        .unwrap();
+    internal.extensions_mut().insert(AdminRequestContext {
+        principal: AdminPrincipal::Plugin {
+            instance_id: target.instance_id.clone(),
+        },
+        request_id: "plugin-dispatch".into(),
+    });
+    assert_eq!(
+        app.clone().oneshot(internal).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = send(
+        "POST",
+        admin.into(),
+        "management-session",
+        grant(&["ranking/*"]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let response = send(
+        "POST",
+        admin.into(),
+        "management-session",
+        grant(&["ranking"]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = send(
+        "GET",
+        format!("{admin}?id={}", target.instance_id),
+        "management-session",
+        Body::empty(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        crate::support::response_json(response).await["data"],
+        json!({
+            "groupIds": ["group"], "readPaths": ["ranking"], "artifactSha256": target.artifact_sha256,
+        })
+    );
+
+    let response = send("GET", directory.into(), "key-42", Body::empty())
+        .await
+        .unwrap();
+    let views = crate::support::response_json(response).await;
+    assert_eq!(views["data"][0]["configurationSchema"], json!({}));
+    assert_eq!(views["data"][0]["callbacks"], json!([]));
+    assert_eq!(
+        views["data"][0]["routes"],
+        json!([{
+            "method": "GET", "path": "ranking", "requestContentTypes": [], "responseContentTypes": ["application/json"],
+        }])
+    );
+    let response = send("GET", directory.into(), "wrong-key", Body::empty())
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::support::response_json(response).await["data"],
+        json!([])
+    );
+
+    let read = format!("{base}/api/ranking?period=day");
+    let js = format!("{base}/resources/ui/index.html");
+    for (method, uri, session, status) in [
+        ("GET", read.clone(), "wrong-key", StatusCode::FORBIDDEN),
+        ("GET", js.clone(), "wrong-key", StatusCode::FORBIDDEN),
+        (
+            "GET",
+            read.clone(),
+            "management-session",
+            StatusCode::FORBIDDEN,
+        ),
+        ("GET", read.clone(), "unknown", StatusCode::UNAUTHORIZED),
+        (
+            "GET",
+            format!("{base}/api/unselected"),
+            "key-42",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "GET",
+            format!("{base}/api/ranking/extra"),
+            "key-42",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "GET",
+            read.replace("/7/", "/8/"),
+            "key-42",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "GET",
+            read.replace(&target.artifact_sha256, &"b".repeat(64)),
+            "key-42",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "HEAD",
+            read.clone(),
+            "key-42",
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            "POST",
+            read.clone(),
+            "key-42",
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            "GET",
+            format!("{base}/models/responses"),
+            "key-42",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "GET",
+            format!("{base}/callback-tickets"),
+            "key-42",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "GET",
+            format!("{base}/api/ranking?response=html"),
+            "key-42",
+            StatusCode::BAD_GATEWAY,
+        ),
+        (
+            "GET",
+            format!("{base}/api/ranking?response=redirect"),
+            "key-42",
+            StatusCode::BAD_GATEWAY,
+        ),
+        (
+            "GET",
+            format!("{base}/api/ranking?response=non-json"),
+            "key-42",
+            StatusCode::BAD_GATEWAY,
+        ),
+    ] {
+        let response = send(method, uri.clone(), session, Body::empty())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{method} {uri}");
+    }
+    let response = send("GET", read.clone(), "key-42", Body::empty())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff"
+    );
+    assert!(
+        response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .starts_with("sandbox;")
+    );
+    assert_eq!(response.headers()["x-cpr-plugin-response"], "1");
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    assert!(!response.headers().contains_key(header::LOCATION));
+    assert!(!response.headers().contains_key("refresh"));
+    assert_eq!(
+        to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        "{\"rows\":[]}"
+    );
+
+    for (dest, mime) in [
+        ("empty", "text/html"),
+        ("document", "application/octet-stream"),
+        ("script", "application/octet-stream"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(&js)
+                    .header("sec-fetch-dest", dest)
+                    .header("cookie", "cpr_session=key-42")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
+    }
+    let response = send("POST", admin.into(), "management-session", grant(&[]))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = send("GET", read, "key-42", Body::empty()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}

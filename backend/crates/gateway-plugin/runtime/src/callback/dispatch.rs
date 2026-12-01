@@ -85,6 +85,9 @@ impl CallbackHandler for PluginCallbacks {
         Box::pin(async move {
             let call = call.ok_or_else(denied)?;
             let scope = &call.scope;
+            if scope.key_read && !key_read_callback(&method, &params) {
+                return Err(denied());
+            }
             let (middleware, is_private_state) = {
                 let state = call
                     .state
@@ -279,5 +282,24 @@ impl CallbackHandler for PluginCallbacks {
                 "host callback method is not supported",
             ))
         })
+    }
+}
+
+// Key 页面父调用只开放查询所需的宿主读取，不能分派管理 HTTP、执行模型或写入配置
+fn key_read_callback(method: &str, params: &serde_json::Value) -> bool {
+    use gateway_plugin_sdk::call::services::{Operation, settings, usage};
+    match method {
+        host::LOG
+        | host::KEYS_LIST
+        | host::STATE_GET
+        | usage::RECORDS_SCAN
+        | usage::STATISTICS_QUERY
+        | usage::READ_NEXT
+        | usage::READ_CLOSE => true,
+        gateway_plugin_sdk::call::services::CALL_METHOD => {
+            params.get("operation").and_then(serde_json::Value::as_str)
+                == Some(settings::Load::NAME)
+        }
+        _ => false,
     }
 }

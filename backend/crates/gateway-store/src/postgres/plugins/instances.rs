@@ -263,6 +263,13 @@ async fn save_inner(
     let revision = bump_config_revision_in_transaction(&mut tx)
         .await
         .map_err(|e| admin_store_error("plugin", e))?;
+    // 授权只属于当前制品，切换后即使回滚到同一摘要也须重新授权
+    sqlx::query("delete from plugin_page_access where instance_id=$1 and artifact_sha256<>$2")
+        .bind(id)
+        .bind(&instance.artifact_sha256)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| unavailable())?;
     sqlx::query("insert into plugin_instances (id,artifact_sha256,name,enabled,configuration_json,bindings_json,revision) values ($1,$2,$3,$4,$5,$6,$7) on conflict (id) do update set artifact_sha256=excluded.artifact_sha256,name=excluded.name,enabled=excluded.enabled,configuration_json=excluded.configuration_json,bindings_json=excluded.bindings_json,revision=excluded.revision")
         .bind(id).bind(&instance.artifact_sha256).bind(&instance.name).bind(instance.enabled).bind(&instance.configuration)
         .bind(sqlx::types::Json(&instance.bindings)).bind(i64::try_from(revision.get()).map_err(|_| unavailable())?)

@@ -23,6 +23,12 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('@/views/key-usage/index.vue'),
   },
   {
+    path: '/key-usage/plugins/:instanceId/:pageId',
+    name: 'key-plugin-page',
+    meta: { role: 'key' },
+    component: () => import('@/views/key-usage/plugin-page/index.vue'),
+  },
+  {
     path: '/key-usage/guide',
     name: 'key-usage-guide',
     meta: { role: 'key' },

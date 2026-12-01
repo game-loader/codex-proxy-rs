@@ -74,11 +74,13 @@ export default function installPluginBridge(initial: PluginBridgeInitial) {
     }, initial.parentOrigin, transfer)
   }
 
-  const modelBridge = createPluginModelBridge({
-    nextRequestId,
-    post,
-    isDisposed: () => disposed,
-  })
+  const modelBridge = initial.readOnly
+    ? undefined
+    : createPluginModelBridge({
+        nextRequestId,
+        post,
+        isDisposed: () => disposed,
+      })
 
   function invoke<T>(kind: 'request' | 'callback-ticket' | 'open-external', payload: unknown, transfer: Transferable[] = []): Promise<T> {
     if (disposed)
@@ -207,7 +209,7 @@ export default function installPluginBridge(initial: PluginBridgeInitial) {
     if (typeof message.id !== 'number' || !Number.isSafeInteger(message.id) || message.id < 1)
       return
     if (message.type === 'models-response' || message.type === 'models-chunk' || message.type === 'models-complete' || message.type === 'models-error') {
-      modelBridge.handle({
+      modelBridge?.handle({
         id: message.id,
         type: message.type,
         error: message.error,
@@ -244,7 +246,7 @@ export default function installPluginBridge(initial: PluginBridgeInitial) {
       operation.reject(error)
     }
     pending.clear()
-    modelBridge.dispose()
+    modelBridge?.dispose()
   }, { once: true })
 
   const api: PluginHostBridge = {
@@ -253,9 +255,11 @@ export default function installPluginBridge(initial: PluginBridgeInitial) {
     page: Object.freeze(initial.page),
     get theme() { return currentTheme },
     request,
-    callbackTicket,
-    openExternal: url => invoke<void>('open-external', url),
-    models: Object.freeze({ responses: modelBridge.responses }),
+    ...modelBridge && {
+      callbackTicket,
+      openExternal: (url: string) => invoke<void>('open-external', url),
+      models: Object.freeze({ responses: modelBridge.responses }),
+    },
     resourceUrl(path: string) {
       const key = String(path)
       if (!Object.hasOwn(initial.resourceUrls, key))

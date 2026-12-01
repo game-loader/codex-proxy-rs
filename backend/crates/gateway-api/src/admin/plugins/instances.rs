@@ -12,12 +12,13 @@ use gateway_admin::model::plugins::instances::{
     PluginInstanceRuntimeFailure, PluginInstanceRuntimeLoad, PluginInstanceRuntimeStatus,
     PluginInstanceView, RollbackPluginInstance,
 };
+use gateway_admin::model::plugins::management::PluginPageAccess;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     SessionState,
     admin::{
-        AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminResponse,
+        AdminAuth, AdminEnvelope, AdminError, AdminJson, AdminQuery, AdminResponse,
         wire::map_admin_service_error,
     },
 };
@@ -27,6 +28,10 @@ pub(super) fn router<S: SessionState + Clone + Send + Sync + 'static>() -> Route
         .route(
             "/api/admin/plugins/instances",
             get(list::<S>).post(create::<S>),
+        )
+        .route(
+            "/api/admin/plugins/instances/page-access",
+            get(page_access::<S>).post(replace_page_access::<S>),
         )
         .route("/api/admin/plugins/instances/update", post(configure::<S>))
         .route("/api/admin/plugins/instances/rollback", post(rollback::<S>))
@@ -381,4 +386,52 @@ async fn switch_version<S: SessionState + Send + Sync>(
             serde_json::json!({"id":result.instance.id,"configRevision":result.config_revision.get()}),
         ),
     ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PageAccessRequest {
+    id: String,
+    artifact_sha256: String,
+    group_ids: Vec<String>,
+    read_paths: Vec<String>,
+}
+
+async fn page_access<S: SessionState + Send + Sync>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminQuery(query): AdminQuery<super::IdRequest>,
+) -> Result<impl IntoResponse, AdminError> {
+    let access = state
+        .admin_services()
+        .plugin_management()
+        .page_access(&query.id, auth.context())
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(access),
+    ))
+}
+
+async fn replace_page_access<S: SessionState + Send + Sync>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<PageAccessRequest>,
+) -> Result<impl IntoResponse, AdminError> {
+    state
+        .admin_services()
+        .plugin_management()
+        .replace_page_access(
+            &request.id,
+            PluginPageAccess {
+                artifact_sha256: request.artifact_sha256,
+                group_ids: request.group_ids,
+                read_paths: request.read_paths,
+            },
+            auth.context(),
+        )
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())))
 }

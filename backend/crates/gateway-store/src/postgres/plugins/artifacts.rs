@@ -9,6 +9,7 @@ use gateway_admin::{
         plugins::{
             InspectedPluginArtifact, InstalledPluginArtifact, PluginArtifactMetadata,
             PluginArtifactMutation, PluginSource,
+            management::{KeyPluginPageAccess, PluginManagementTarget, PluginPageAccess},
         },
     },
     ports::{
@@ -16,6 +17,7 @@ use gateway_admin::{
         store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
     },
 };
+use gateway_core::policy::ClientApiKeyId;
 use sqlx::{PgPool, Row as _};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -84,9 +86,29 @@ fn decode(row: &sqlx::postgres::PgRow) -> AdminStoreResult<InstalledPluginArtifa
 impl PluginStore for PgPluginStore {
     async fn management_target_is_current(
         &self,
-        target: &gateway_admin::model::plugins::management::PluginManagementTarget,
+        target: &PluginManagementTarget,
     ) -> AdminStoreResult<bool> {
         super::instances::management_target_is_current(&self.pool, target).await
+    }
+    async fn plugin_page_access(&self, id: &str) -> AdminStoreResult<PluginPageAccess> {
+        super::page_access::load(&self.pool, id).await
+    }
+    async fn replace_plugin_page_access(
+        &self,
+        id: &str,
+        access: &PluginPageAccess,
+        expected_revision: Option<u64>,
+        context: &MutationContext,
+    ) -> AdminStoreResult<()> {
+        super::page_access::replace(&self.pool, id, access, expected_revision, context).await
+    }
+    async fn key_plugin_page_access(
+        &self,
+        key_id: &ClientApiKeyId,
+        target: Option<&PluginManagementTarget>,
+        read_path: Option<&str>,
+    ) -> AdminStoreResult<Vec<KeyPluginPageAccess>> {
+        super::page_access::for_key(&self.pool, key_id, target, read_path).await
     }
     async fn load_instances(
         &self,

@@ -1,9 +1,10 @@
 import type { ShallowRef } from 'vue'
 import type { PluginBridgeMessage, PluginModelMessageType } from './bridge-contract'
-import type { PluginManagementPage, PluginManagementRoute, PluginManagementView } from '@/api'
+import type { PluginManagementPage, PluginManagementRoute, PluginManagementView, PluginPageScope } from '@/api'
 import { useEventListener } from '@vueuse/core'
 import { computed, nextTick, onScopeDispose, shallowRef, watch } from 'vue'
 import {
+  callKeyPluginReadRoute,
   callPluginManagementRoute,
   createPluginManagementCallbackTicket,
   pluginManagementCallbackPath,
@@ -34,7 +35,7 @@ interface FrameSession {
   page: PluginManagementPage
   revoke: () => void
   requestIds: Set<number>
-  models: ReturnType<typeof createPluginModelStreams>
+  models?: ReturnType<typeof createPluginModelStreams>
   loaded: boolean
 }
 
@@ -44,12 +45,13 @@ export function usePluginFrameSession(options: {
   iframe: Readonly<ShallowRef<HTMLIFrameElement | null>>
   viewportHeight: () => number
   onStale: () => void
+  scope: PluginPageScope
 }) {
   const srcdoc = shallowRef('')
   const loading = shallowRef(false)
   const loadError = shallowRef('')
   watch(loadError, (message) => {
-    if (message)
+    if (message && options.scope === 'admin')
       ZNotification.error({ message, deduplicate: true })
   })
   const contentHeight = shallowRef(0)
@@ -70,7 +72,7 @@ export function usePluginFrameSession(options: {
     if (!current)
       return
     current.controller.abort()
-    current.models.dispose()
+    current.models?.dispose()
     current.revoke()
   }
 
@@ -97,6 +99,7 @@ export function usePluginFrameSession(options: {
         readPluginFrameTheme(),
         options.viewportHeight(),
         controller.signal,
+        options.scope,
       )
       if (controller.signal.aborted) {
         assembled.revoke()
@@ -111,11 +114,13 @@ export function usePluginFrameSession(options: {
         page,
         revoke: assembled.revoke,
         requestIds,
-        models: createPluginModelStreams({
-          target: view.target,
-          requestIds,
-          post: (...args) => postModelMessage(current, ...args),
-        }),
+        models: options.scope === 'admin'
+          ? createPluginModelStreams({
+              target: view.target,
+              requestIds,
+              post: (...args) => postModelMessage(current, ...args),
+            })
+          : undefined,
         loaded: false,
       }
       session.value = current
@@ -125,8 +130,8 @@ export function usePluginFrameSession(options: {
       if (!controller.signal.aborted) {
         // 一个资源加载失败时，同时停止仍在运行的其他资源请求。
         controller.abort()
-        if (error instanceof ApiError && error.status === 409) {
-          loadError.value = t('plugins.frame.versionChanged')
+        if (isStale(error)) {
+          loadError.value = staleMessage(error)
           options.onStale()
         }
         else {
@@ -140,6 +145,17 @@ export function usePluginFrameSession(options: {
         loading.value = false
       }
     }
+  }
+
+  function isStale(error: unknown): error is ApiError {
+    return error instanceof ApiError
+      && (error.status === 409 || (options.scope === 'key' && [401, 403, 404].includes(error.status)))
+  }
+
+  function staleMessage(error: ApiError) {
+    return error.status === 409
+      ? t('plugins.frame.versionChanged')
+      : t('plugins.pageAccess.unavailable')
   }
 
   function handleFrameLoad() {
@@ -224,16 +240,17 @@ export function usePluginFrameSession(options: {
     if (!isRecord(message.payload))
       throw new Error(t('plugins.frame.invalidRequestParameters'))
     const route = routeForMessage(current.view, message.payload)
-    if (!route)
+    if (!route || (options.scope === 'key' && route.method !== 'GET'))
       throw new Error(t('plugins.frame.unregisteredRequest'))
     const payload = validateRoutePayload(route, message.payload)
-    const response = await callPluginManagementRoute(current.view.target, {
-      method: route.method,
-      path: route.path,
-      query: payload.query,
-      contentType: payload.contentType,
-      body: payload.body,
-    }, { signal: current.controller.signal, silent: true })
+    const requestOptions = { signal: current.controller.signal, silent: true }
+    const response = options.scope === 'key'
+      ? await callKeyPluginReadRoute(current.view.target, route.path, payload.query, requestOptions)
+      : await callPluginManagementRoute(current.view.target, {
+          method: route.method,
+          path: route.path,
+          ...payload,
+        }, requestOptions)
     const body = response.body
     postResult(current, source, message.id, true, {
       status: response.status,
@@ -328,21 +345,23 @@ export function usePluginFrameSession(options: {
         contentHeight.value = height
       return
     }
+    if (options.scope === 'key' && event.data.type !== 'request')
+      return
     if (event.data.type === 'models-request') {
-      void current.models.request(frame, event.data)
+      void current.models?.request(frame, event.data)
       return
     }
     if (event.data.type === 'models-pull') {
-      void current.models.pull(frame, event.data)
+      void current.models?.pull(frame, event.data)
       return
     }
     if (event.data.type === 'models-cancel') {
-      current.models.cancel(frame, event.data.id)
+      current.models?.cancel(frame, event.data.id)
       return
     }
     if (!['request', 'callback-ticket', 'open-external'].includes(event.data.type))
       return
-    if (current.requestIds.has(event.data.id) || current.models.has(event.data.id)) {
+    if (current.requestIds.has(event.data.id) || current.models?.has(event.data.id)) {
       postResult(current, frame, event.data.id, false, undefined, t('plugins.frame.duplicateManagementRequest'))
       return
     }
@@ -366,10 +385,10 @@ export function usePluginFrameSession(options: {
     catch (error) {
       if (session.value !== current || current.controller.signal.aborted)
         return
-      if (error instanceof ApiError && error.status === 409) {
-        loadError.value = t('plugins.frame.versionChanged')
-        options.onStale()
+      if (isStale(error)) {
+        loadError.value = staleMessage(error)
         disposeSession()
+        options.onStale()
         return
       }
       postResult(current, frame, event.data.id, false, undefined, errorMessage(error))

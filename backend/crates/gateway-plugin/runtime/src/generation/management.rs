@@ -118,6 +118,22 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
             .resource(path, public)
     }
 
+    async fn handle_key_read(
+        &self,
+        published: &ExtensionSetReference,
+        target: &gateway_admin::model::plugins::management::PluginManagementTarget,
+        request: gateway_admin::model::plugins::management::PluginManagementRequest,
+    ) -> Result<gateway_admin::model::plugins::management::PluginManagementResponse, AdminError>
+    {
+        self.prepared_set(published)
+            .await?
+            .management
+            .iter()
+            .find(|entry| &entry.view.target == target)
+            .ok_or_else(|| AdminError::conflict("插件页面版本已变化，请刷新页面"))?
+            .handle(request, self.config.rpc_limits, true)
+            .await
+    }
     async fn handle(
         &self,
         published: &ExtensionSetReference,
@@ -131,7 +147,7 @@ impl gateway_admin::ports::plugin_management::PluginManagement for PluginRuntime
             .iter()
             .find(|entry| &entry.view.target == target)
             .ok_or_else(|| AdminError::conflict("插件页面版本已变化，请刷新页面"))?
-            .handle(request, self.config.rpc_limits)
+            .handle(request, self.config.rpc_limits, false)
             .await
     }
 }

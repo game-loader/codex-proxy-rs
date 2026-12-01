@@ -81,6 +81,32 @@ impl PluginPackageInspector for Fixture {
 
 #[async_trait]
 impl PluginStore for Fixture {
+    async fn plugin_page_access(
+        &self,
+        _: &str,
+    ) -> AdminStoreResult<gateway_admin::model::plugins::management::PluginPageAccess> {
+        unreachable!("测试未装配插件页面授权")
+    }
+
+    async fn replace_plugin_page_access(
+        &self,
+        _: &str,
+        _: &gateway_admin::model::plugins::management::PluginPageAccess,
+        _: Option<u64>,
+        _: &gateway_admin::model::MutationContext,
+    ) -> AdminStoreResult<()> {
+        unreachable!("测试未装配插件页面授权")
+    }
+
+    async fn key_plugin_page_access(
+        &self,
+        _: &gateway_core::policy::ClientApiKeyId,
+        _: Option<&gateway_admin::model::plugins::management::PluginManagementTarget>,
+        _: Option<&str>,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::plugins::management::KeyPluginPageAccess>> {
+        unreachable!("测试未装配插件页面授权")
+    }
+
     async fn management_target_is_current(
         &self,
         target: &gateway_admin::model::plugins::management::PluginManagementTarget,

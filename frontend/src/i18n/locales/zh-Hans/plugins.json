@@ -1,5 +1,20 @@
 {
   "plugins": {
+    "pageAccess": {
+      "title": "Key 分组授权",
+      "groups": "Key 分组",
+      "noGroups": "未选择分组",
+      "membership": "仅明确绑定到已启用分组的 Key 可访问，使用全部账号的路由设置不会授予访问权限",
+      "scope": "授权覆盖此实例的所有页面和资源，切换插件版本后须重新授权",
+      "readPaths": "允许的 GET 路径",
+      "noPaths": "没有返回 JSON 的已注册 GET 路径",
+      "pathUnavailable": "GET {path}（不可用）",
+      "dataVisibility": "所选路径可返回其他 Key 的数据，例如完整用量排行",
+      "artifactChanged": "插件版本已变更，刷新后可为当前版本授权",
+      "saved": "已保存 Key 分组授权",
+      "unavailable": "当前 Key 无法访问此页面",
+      "backToUsage": "返回 Key 用量"
+    },
     "assets": {
       "pluginPackage": "插件包：{name}",
       "selectPluginPackage": "选择插件包",

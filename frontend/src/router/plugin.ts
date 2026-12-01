@@ -1,11 +1,14 @@
-import type { PluginManagementPage, PluginManagementView } from '@/api'
+import type { PluginManagementPage, PluginManagementView, PluginPageScope } from '@/api'
 
 export function pluginPageLocation(
   view: PluginManagementView,
   page: PluginManagementPage,
+  scope: PluginPageScope = 'admin',
 ) {
   return {
-    name: 'plugin-page',
+    name: scope === 'key'
+      ? 'key-plugin-page'
+      : 'plugin-page',
     params: {
       instanceId: view.target.instanceId,
       pageId: page.id,

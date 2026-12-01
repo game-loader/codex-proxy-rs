@@ -92,3 +92,36 @@ pub struct PluginManagementResponse {
     pub headers: Vec<gateway_core::engine::middleware::MiddlewareHeader>,
     pub body: Arc<[u8]>,
 }
+
+/// 管理员为当前已安装制品配置的组和精确读取路径
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginPageAccess {
+    pub group_ids: Vec<String>,
+    pub read_paths: Vec<String>,
+    pub artifact_sha256: String,
+}
+
+pub struct KeyPluginPageAccess {
+    pub target: PluginManagementTarget,
+    pub read_paths: Vec<String>,
+}
+
+impl PluginManagementRoute {
+    #[must_use]
+    pub fn allows_key_read(&self) -> bool {
+        self.method == "GET"
+            && self
+                .response_content_types
+                .iter()
+                .any(|mime| is_key_json(mime))
+    }
+}
+
+#[must_use]
+pub fn is_key_json(content_type: &str) -> bool {
+    matches!(
+        content_type,
+        "application/json" | "application/json; charset=utf-8"
+    )
+}

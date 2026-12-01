@@ -15,7 +15,7 @@ export const authPlugin: Plugin = {
       if (current.name !== 'login') {
         await router.replace({
           name: 'login',
-          query: current.name === 'key-status'
+          query: current.name === 'key-status' || current.name === 'key-plugin-page'
             ? { redirect: current.fullPath }
             : undefined,
           state: { loginMode },

@@ -1,11 +1,43 @@
 import type { RequestConfig, RequestOptions } from '../../request'
-import request, { requestRaw, requestStream } from '../../request'
+import { t } from '@/i18n'
+import request, { ApiError, requestRaw, requestStream } from '../../request'
 
 // 管理路由可能执行长任务，HTTP 与页面桥使用同一等待上限。
 export const PLUGIN_MANAGEMENT_TIMEOUT_MS = 180_000
 
 const MAXIMUM_MANAGEMENT_BODY_BYTES = 1024 * 1024
 const PLUGIN_RESPONSE_HEADER = 'x-cpr-plugin-response'
+const KEY_PLUGIN_TRANSPORT = {
+  adapter: 'fetch',
+  fetchOptions: { cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' },
+} satisfies RequestConfig
+
+export type PluginPageScope = 'admin' | 'key'
+
+export interface PluginPageAccess {
+  artifactSha256: string
+  groupIds: string[]
+  readPaths: string[]
+}
+
+const PLUGIN_PAGE_ACCESS_URL = '/api/admin/plugins/instances/page-access'
+
+export function getPluginPageAccess(id: string, options: RequestOptions = {}) {
+  return request<PluginPageAccess>({
+    url: PLUGIN_PAGE_ACCESS_URL,
+    method: 'GET',
+    params: { id },
+    ...options,
+  })
+}
+
+export function updatePluginPageAccess(data: PluginPageAccess & { id: string }) {
+  return request({
+    url: PLUGIN_PAGE_ACCESS_URL,
+    method: 'POST',
+    data,
+  })
+}
 
 export interface PluginManagementTarget {
   instanceId: string
@@ -75,16 +107,56 @@ export function getPluginManagementViews(options: RequestOptions = {}) {
   })
 }
 
+export function getKeyPluginViews(options: RequestOptions = {}) {
+  return request<PluginManagementView[]>({
+    url: '/api/key-usage/plugins/extensions',
+    method: 'GET',
+    ...KEY_PLUGIN_TRANSPORT,
+    ...options,
+  })
+}
+
 export function getPluginManagementResource(
   target: PluginManagementTarget,
   path: string,
   options: RequestOptions = {},
+  scope: PluginPageScope = 'admin',
 ) {
   return requestPluginManagementRaw({
-    url: `${pluginManagementTargetPath(target)}/resources/${encodePluginPath(path)}`,
+    url: `${pluginManagementTargetPath(target, scope)}/resources/${encodePluginPath(path)}`,
     method: 'GET',
+    // 非安全上下文可能不发送 Fetch Metadata，显式声明桥读取资源字节
+    headers: scope === 'key'
+      ? { Accept: 'application/vnd.cpr.plugin-resource' }
+      : undefined,
     ...options,
-  })
+  }, scope)
+}
+
+export async function callKeyPluginReadRoute(
+  target: PluginManagementTarget,
+  path: string,
+  query: string,
+  options: RequestOptions = {},
+) {
+  const search = query
+    ? `?${query}`
+    : ''
+  const response = await requestPluginManagementRaw({
+    url: `${pluginManagementTargetPath(target, 'key')}/api/${encodePluginPath(path)}${search}`,
+    method: 'GET',
+    timeout: PLUGIN_MANAGEMENT_TIMEOUT_MS,
+    ...options,
+  }, 'key')
+  if ((response.status >= 300 && response.status < 400)
+    || !isKeyPluginJsonContentType(response.contentType)) {
+    throw new ApiError(t('common.errors.unsupportedResponse'), 502, undefined, undefined, 'http')
+  }
+  return response
+}
+
+export function isKeyPluginJsonContentType(value: string) {
+  return value === 'application/json' || value === 'application/json; charset=utf-8'
 }
 
 export function callPluginManagementRoute(
@@ -153,16 +225,24 @@ export function pluginManagementCallbackPath(
   return `/plugins/callbacks/${encodeURIComponent(target.instanceId)}/${encodeURIComponent(target.artifactSha256)}/${target.revision}/${encodePluginPath(path)}?state=${encodeURIComponent(state)}`
 }
 
-function pluginManagementTargetPath(target: PluginManagementTarget) {
-  return `/api/admin/plugins/extensions/${encodeURIComponent(target.instanceId)}/${encodeURIComponent(target.artifactSha256)}/${target.revision}`
+function pluginManagementTargetPath(target: PluginManagementTarget, scope: PluginPageScope = 'admin') {
+  const namespace = scope === 'key'
+    ? 'key-usage'
+    : 'admin'
+  return `/api/${namespace}/plugins/extensions/${encodeURIComponent(target.instanceId)}/${encodeURIComponent(target.artifactSha256)}/${target.revision}`
 }
 
 function encodePluginPath(path: string) {
   return path.split('/').map(segment => encodeURIComponent(segment)).join('/')
 }
 
-function requestPluginManagementRaw(config: RequestConfig) {
-  return requestRaw(config, {
+function requestPluginManagementRaw(config: RequestConfig, scope: PluginPageScope = 'admin') {
+  return requestRaw(scope === 'key'
+    ? {
+        ...config,
+        ...KEY_PLUGIN_TRANSPORT,
+      }
+    : config, {
     maximumBytes: MAXIMUM_MANAGEMENT_BODY_BYTES,
     accept: ({ header }) => header(PLUGIN_RESPONSE_HEADER) === '1',
   })

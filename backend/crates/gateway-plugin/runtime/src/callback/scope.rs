@@ -11,6 +11,7 @@ pub(crate) use gateway_core::engine::extensions::InvocationOrigin as InvocationC
 
 /// 一次回调的调用链、账号与网络事实，由操作持有到完成
 pub(crate) struct CallbackScope {
+    pub(super) key_read: bool,
     pub(super) origin: Option<InvocationContext>,
     pub(super) request_body_limit: Option<usize>,
     stage: Stage,
@@ -52,6 +53,7 @@ impl CallbackScope {
 
     pub(super) fn new(context: &CallContext, proxy: Option<OutboundProxy>) -> Self {
         Self {
+            key_read: false,
             origin: None,
             request_body_limit: None,
             stage: context.stage,

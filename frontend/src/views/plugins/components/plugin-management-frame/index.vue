@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { PluginManagementPage, PluginManagementView } from '@/api'
+import type { PluginManagementPage, PluginManagementView, PluginPageScope } from '@/api'
 
 import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { computed, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
@@ -8,10 +8,11 @@ import PluginPageLoading from '../PluginPageLoading.vue'
 import PluginExternalLinkDialog from './PluginExternalLinkDialog.vue'
 import { usePluginFrameSession } from './usePluginFrameSession'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   view: PluginManagementView
   page: PluginManagementPage
-}>()
+  scope?: PluginPageScope
+}>(), { scope: 'admin' })
 
 const emit = defineEmits<{
   stale: []
@@ -27,6 +28,7 @@ const { srcdoc, loading, loadError, contentHeight, externalLink, frameKey, handl
   iframe: iframeRef,
   viewportHeight: readViewportHeight,
   onStale: () => emit('stale'),
+  scope: props.scope,
 })
 const frameReady = computed(() => contentHeight.value > 0)
 
@@ -60,6 +62,9 @@ onMounted(pushLayout)
     <div v-if="!loadError && (loading || !frameReady)" class="absolute inset-0 z-10 flex bg-z-bg-layout">
       <PluginPageLoading />
     </div>
+    <p v-if="loadError && scope === 'key'" class="m-0 text-z-sm text-z-text-secondary" role="alert">
+      {{ loadError }}
+    </p>
     <iframe
       v-if="srcdoc && !loadError"
       ref="iframe"

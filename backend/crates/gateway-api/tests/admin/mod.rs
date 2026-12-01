@@ -520,7 +520,7 @@ impl AuthStore for MemoryAuthStore {
         if self.unavailable.load(Ordering::SeqCst) {
             return Err(unavailable("key status"));
         }
-        Ok(id.as_str() == "key-42" && self.enabled.load(Ordering::SeqCst))
+        Ok(matches!(id.as_str(), "key-42" | "wrong-key") && self.enabled.load(Ordering::SeqCst))
     }
 
     async fn consume_login_attempt(

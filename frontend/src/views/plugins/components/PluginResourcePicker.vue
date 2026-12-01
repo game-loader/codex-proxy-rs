@@ -8,7 +8,12 @@ import { getAccountGroups, getApiKeys } from '@/api'
 import { notification as ZNotification } from '@/plugins/notification'
 import { errorMessage } from '@/utils/operation'
 
-const props = withDefaults(defineProps<{ kind: 'keys' | 'groups', disabled?: boolean, active?: boolean, maxCollapseTags?: number }>(), { active: true, maxCollapseTags: 1 })
+const props = withDefaults(defineProps<{ kind: 'keys' | 'groups', disabled?: boolean, active?: boolean, maxCollapseTags?: number, placeholder?: string, ariaLabel?: string }>(), {
+  active: true,
+  maxCollapseTags: 1,
+  placeholder: undefined,
+  ariaLabel: undefined,
+})
 
 const { t } = useI18n({ useScope: 'global' })
 
@@ -105,8 +110,8 @@ onScopeDispose(() => controller?.abort())
     :filterable="choices.length > 6"
     :loading="loading"
     :disabled="disabled || Boolean(error)"
-    :aria-label="t('plugins.resources.multipleSelectionsAllowed', { label })"
-    :placeholder="t('plugins.resources.unlimitedPlaceholder')"
+    :aria-label="ariaLabel ?? t('plugins.resources.multipleSelectionsAllowed', { label })"
+    :placeholder="placeholder ?? t('plugins.resources.unlimitedPlaceholder')"
     class="w-full min-w-0"
   >
     <template #empty="{ search }">

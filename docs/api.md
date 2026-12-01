@@ -1221,8 +1221,7 @@ call 与账号的绑定保存在网关进程内，未连接时一小时过期；
 
 #### 飞书登录
 
-配置 `client.feishu` 后，飞书用户通过授权码流程登录，得到与 Key 登录相同的密钥身份会话，只能访问 `/key-usage`。
-飞书登录不签发管理员身份
+配置 `client.feishu` 后，飞书用户通过授权码流程登录，得到与绑定 Key 相同的密钥身份会话，可从 `/key-usage` 查看自己的用量和获授权的插件页面
 
 - authorize 生成一次性 state 和 PKCE S256 challenge，verifier 与 state 写入 `cpr_feishu_flow` HttpOnly Cookie，
   `Path=/api/auth/feishu`，有效 10 分钟；回调使用 HTTPS 时带 `Secure`
@@ -1264,6 +1263,7 @@ call 与账号的绑定保存在网关进程内，未连接时一小时过期；
 | `GET` | `/api/key-usage/status` | 无 | 最近 15 分钟的全站服务成功率 |
 | `GET` | `/api/key-usage/config` | 无 | 当前 Key 的客户端配置凭据 |
 | `GET` | `/api/key-usage/version` | 无 | “关于”弹窗使用的当前版本号和提交号 |
+| `GET` | `/api/key-usage/plugins/extensions` | 无 | 当前 Key 获授权的[插件页面与读取接口](#123-key-用量插件页面) |
 
 用量查询支持[页面时间合同](#页面时间合同)，默认 `period=today`，一次最多 31 天。模型按字面量包含匹配，区分大小写，通配符按普通字符处理
 不接受 Key ID、账号、Provider 等范围参数或其他未知字段。页码默认 1，每页默认 20，允许 1–100 条；
@@ -3588,7 +3588,7 @@ GitHub 的 `location` 使用 `kind: "github"`、`repository: "owner/repo"`、`ta
 
 #### 完整信任与受管资源
 
-安装并启用插件意味着完整信任其代码与行为，安全由安装者承担。清单与握手不包含权限声明，宿主回调不按访问域或阶段授权，参见[插件信任说明](plugins.md#完整信任)
+安装并启用插件意味着完整信任其代码与行为，安全由安装者承担。清单与握手不包含权限声明。Key 共享页面的单次调用只提供限定的宿主回调，参见 [Key 用量插件页面](#123-key-用量插件页面) 与[插件信任说明](plugins.md#完整信任)
 
 回调保持类型、期限、取消、实例 revision、资源归属和事务一致性检查。模型调用可显式选择 Key，按所选 Key 的准入、预算、用量与计费合同执行；省略 Key 时继承现有模型父请求身份
 
@@ -3739,3 +3739,36 @@ GET/HEAD 不接受正文。响应状态码为 200–599，内容类型元数据�
 并发重复或已消费票据均拒绝。宿主在执行前原子消费票据，因此超时或插件失败后不能重放。
 公开调用使用 `public_management` 阶段，插件可以使用宿主回调；票据仍用于关联和消费一次登录流程。
 票据用于受控接收第三方返回结果，不代替敏感管理操作的身份校验
+
+### 12.3 Key 用量插件页面
+
+管理员可按插件实例配置页面授权，默认无授权。授权面向现有账号组，Key 必须是至少一个获授权且启用分组的显式成员。
+路由范围为「全部账号」不自动获得页面权限。启用的实例须使用当前已接受制品，切换或回滚制品会清除授权，需要重新保存
+
+| 方法 | 路径 | 响应或请求 |
+| --- | --- | --- |
+| GET | `/api/admin/plugins/instances/page-access?id=<实例 ID>` | 信封的 `data` 为 `{ groupIds: string[], readPaths: string[], artifactSha256: string }` |
+| POST | `/api/admin/plugins/instances/page-access` | 请求 `{ id: string, artifactSha256: string, groupIds: string[], readPaths: string[] }`，成功返回管理信封 |
+
+POST 整体替换当前授权，摘要与当前制品不符时返回 409。`groupIds` 只接受已启用的分组 ID，空数组撤销所有 Key 的访问。
+`readPaths` 只接受当前实例已注册、支持 JSON 响应的精确 GET 相对路径，不支持前缀或通配符。
+授权覆盖实例注册的全部页面与资源，空 `readPaths` 只开放页面和资源。保存授权会写入管理审计
+
+| 方法 | 路径 | 响应 |
+| --- | --- | --- |
+| GET | `/api/key-usage/plugins/extensions` | 信封的 `data` 为获授权扩展数组 |
+| GET | `/api/key-usage/plugins/extensions/{target}/resources/{path}` | 注册资源的原始字节 |
+| GET | `/api/key-usage/plugins/extensions/{target}/api/{path}` | 路由返回的 JSON 或无正文的 204/205 |
+
+这些接口使用 [Key 用量会话](#key-用量与客户端配置)。`{target}` 为 `{instanceId}/{artifactSha256}/{revision}`。
+目录包含 `target`、`name`、`pages`、`resources`、获授权的 `routes`、空 `configurationSchema: {}` 和空 `callbacks: []`。
+目录、资源和 JSON 请求每次复核授权及实例版本。分组停用、成员关系删除、授权撤回或实例目标过期后，直接访问旧地址返回 403
+
+JSON 请求仅转交相对路径与查询字符串，查询最多 8 KiB，不接受正文，不传递 Cookie、认证头或浏览器请求快照。
+宿主只交付 JSON 类型并丢弃插件响应头和重定向。成功交付的插件响应与资源均带 `X-CPR-Plugin-Response: 1` 和 `Cache-Control: no-store`。
+资源通过脚本 fetch 读取后在隔离 iframe 中使用。`Sec-Fetch-Dest: empty`，或缺少 Fetch Metadata 时显式发送
+`Accept: application/vnd.cpr.plugin-resource`，会返回注册的 MIME 类型。其他请求以 `application/octet-stream` 附件下载
+
+Key 扩展入口不提供管理命名空间权限、插件配置、密钥、模型桥或登录回调票据。已选 GET 的业务结果由受信插件决定，
+可以包含全站排行。授权前应核对选中路由公开的数据范围。
+Key 入口的插件调用仅开放用量读取、Key 名称查询、私有状态和运行设置的只读回调及日志

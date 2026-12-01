@@ -50,6 +50,14 @@ pub trait PluginManagement: Send + Sync {
         public: bool,
     ) -> Result<PluginManagementResponse, AdminError>;
 
+    /// Key 入口不继承管理调用的宿主回调权限
+    async fn handle_key_read(
+        &self,
+        published: &ExtensionSetReference,
+        target: &PluginManagementTarget,
+        request: PluginManagementRequest,
+    ) -> Result<PluginManagementResponse, AdminError>;
+
     async fn handle(
         &self,
         published: &ExtensionSetReference,

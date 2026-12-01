@@ -98,7 +98,8 @@ async function handleSubmit(): Promise<void> {
 
   try {
     const destination = resolveDestination()
-    await router.push(result.role === 'admin' || router.resolve(destination).name === 'key-status'
+    const destinationName = router.resolve(destination).name
+    await router.push(result.role === 'admin' || destinationName === 'key-status' || destinationName === 'key-plugin-page'
       ? destination
       : { name: 'key-usage' })
   }

@@ -29,7 +29,7 @@ use super::{
     artifacts::{artifact, context, initialize_revision},
 };
 
-fn instance(digest: String) -> PluginInstance {
+pub(super) fn instance(digest: String) -> PluginInstance {
     PluginInstance {
         id: uuid::Uuid::now_v7().to_string(),
         name: "Example".into(),

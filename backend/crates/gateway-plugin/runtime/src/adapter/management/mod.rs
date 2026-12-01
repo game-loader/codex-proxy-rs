@@ -60,12 +60,22 @@ impl ManagementEntry {
         &self,
         request: PluginManagementRequest,
         limits: RpcLimits,
+        key_read: bool,
     ) -> Result<PluginManagementResponse, AdminError> {
         let route = self
             .routes
             .iter()
             .find(|route| route.method == request.method && route.path == request.path)
             .ok_or_else(|| AdminError::not_found("插件管理路由不存在"))?;
+        if key_read
+            && !self
+                .view
+                .routes
+                .iter()
+                .any(|route| route.path == request.path && route.allows_key_read())
+        {
+            return Err(AdminError::not_found("插件只读路由不存在"));
+        }
         let maximum_body = MAXIMUM_BODY_BYTES.min(limits.maximum_buffered_body_bytes);
         if request.body.len() > maximum_body
             || request.query.len() > 8192
@@ -101,10 +111,13 @@ impl ManagementEntry {
             .context(Stage::Management, self.session.budget(Stage::Management));
         context.request = crate::adapter::request_context(request.request_context.as_deref());
         context.request_id = Some(request.request_id);
-        let _scope = self
-            .callbacks
-            .prepare_management(&context, None, request.request_context)
-            .map_err(|_| AdminError::invalid("插件管理回调范围无效"))?;
+        let scope = if key_read {
+            self.callbacks.prepare_key_read(&context)
+        } else {
+            self.callbacks
+                .prepare_management(&context, None, request.request_context)
+        };
+        let _scope = scope.map_err(|_| AdminError::invalid("插件管理回调范围无效"))?;
         let reply = self
             .session
             .call("management.handle", context, params, request.body)

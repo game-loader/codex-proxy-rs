@@ -73,6 +73,7 @@ const tabOptions = computed(() => ([
         class="min-h-0 flex-1"
         :views="management.extensions.value"
         :loading="management.loading.value"
+        @refresh="management.refresh()"
       />
     </div>
 

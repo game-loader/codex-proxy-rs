@@ -156,6 +156,16 @@ impl gateway_admin::ports::plugin_management::PluginManagement for TestPluginPor
     {
         Err(AdminError::not_found("unused plugin fixture"))
     }
+    async fn handle_key_read(
+        &self,
+        _: &gateway_core::routing::extensions::ExtensionSetReference,
+        _: &gateway_admin::model::plugins::management::PluginManagementTarget,
+        _: gateway_admin::model::plugins::management::PluginManagementRequest,
+    ) -> Result<gateway_admin::model::plugins::management::PluginManagementResponse, AdminError>
+    {
+        unreachable!("测试未装配 Key 插件页面")
+    }
+
     async fn handle(
         &self,
         _: &gateway_core::routing::extensions::ExtensionSetReference,
@@ -310,6 +320,32 @@ impl PluginStateStore for TestPluginPorts {
 
 #[async_trait]
 impl PluginStore for TestPluginPorts {
+    async fn plugin_page_access(
+        &self,
+        _: &str,
+    ) -> AdminStoreResult<gateway_admin::model::plugins::management::PluginPageAccess> {
+        unreachable!("测试未装配插件页面授权")
+    }
+
+    async fn replace_plugin_page_access(
+        &self,
+        _: &str,
+        _: &gateway_admin::model::plugins::management::PluginPageAccess,
+        _: Option<u64>,
+        _: &gateway_admin::model::MutationContext,
+    ) -> AdminStoreResult<()> {
+        unreachable!("测试未装配插件页面授权")
+    }
+
+    async fn key_plugin_page_access(
+        &self,
+        _: &gateway_core::policy::ClientApiKeyId,
+        _: Option<&gateway_admin::model::plugins::management::PluginManagementTarget>,
+        _: Option<&str>,
+    ) -> AdminStoreResult<Vec<gateway_admin::model::plugins::management::KeyPluginPageAccess>> {
+        unreachable!("测试未装配插件页面授权")
+    }
+
     async fn management_target_is_current(
         &self,
         target: &gateway_admin::model::plugins::management::PluginManagementTarget,

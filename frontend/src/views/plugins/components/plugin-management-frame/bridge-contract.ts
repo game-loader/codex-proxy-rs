@@ -62,10 +62,10 @@ export interface PluginHostBridge {
   readonly page: Readonly<{ id: string, title: string }>
   readonly theme: 'light' | 'dark'
   request: (input: PluginManagementRequest) => Promise<PluginManagementReply>
-  callbackTicket: (input: { path: string, ttlSeconds: number }) => Promise<PluginCallbackTicket>
-  openExternal: (url: string) => Promise<void>
+  callbackTicket?: (input: { path: string, ttlSeconds: number }) => Promise<PluginCallbackTicket>
+  openExternal?: (url: string) => Promise<void>
   resourceUrl: (path: string) => string
-  readonly models: Readonly<{ responses: (input: PluginModelRequest) => Promise<Response> }>
+  readonly models?: Readonly<{ responses: (input: PluginModelRequest) => Promise<Response> }>
 }
 
 export interface PluginFrameTheme {
@@ -79,6 +79,7 @@ export interface PluginBridgeInitial {
   channel: string
   session: string
   parentOrigin: string
+  readOnly: boolean
   plugin: { name: string }
   page: { id: string, title: string }
   theme: PluginFrameTheme

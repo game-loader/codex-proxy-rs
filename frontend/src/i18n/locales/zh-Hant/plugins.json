@@ -1,5 +1,20 @@
 {
   "plugins": {
+    "pageAccess": {
+      "title": "Key 分組授權",
+      "groups": "Key 分組",
+      "noGroups": "未選擇分組",
+      "membership": "僅明確綁定到已啟用分組的 Key 可存取，使用全部帳號的路由設定不會授予存取權限",
+      "scope": "授權涵蓋此執行個體的所有頁面和資源，切換外掛版本後須重新授權",
+      "readPaths": "允許的 GET 路徑",
+      "noPaths": "沒有傳回 JSON 的已註冊 GET 路徑",
+      "pathUnavailable": "GET {path}（無法使用）",
+      "dataVisibility": "所選路徑可傳回其他 Key 的資料，例如完整用量排行",
+      "artifactChanged": "外掛版本已變更，重新整理後可為目前版本授權",
+      "saved": "已儲存 Key 分組授權",
+      "unavailable": "目前 Key 無法存取此頁面",
+      "backToUsage": "返回 Key 用量"
+    },
     "assets": {
       "pluginPackage": "插件包：{name}",
       "selectPluginPackage": "選擇插件包",

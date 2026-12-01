@@ -1,5 +1,20 @@
 {
   "plugins": {
+    "pageAccess": {
+      "title": "Key group access",
+      "groups": "Key groups",
+      "noGroups": "No groups selected",
+      "membership": "Keys must be explicitly assigned to an enabled group. Routing to all accounts gives no access.",
+      "scope": "This grant covers all pages and resources in this instance. Switching plugin versions requires a new grant.",
+      "readPaths": "Allowed GET paths",
+      "noPaths": "No registered GET paths return JSON",
+      "pathUnavailable": "GET {path} (unavailable)",
+      "dataVisibility": "These paths can expose plugin data for other Keys, including full rankings.",
+      "artifactChanged": "The plugin version changed. Refresh and review access for the current version.",
+      "saved": "Key group access saved",
+      "unavailable": "This page is no longer available to this Key",
+      "backToUsage": "Back to Key usage"
+    },
     "assets": {
       "pluginPackage": "Plugin package: {name}",
       "selectPluginPackage": "Select a plugin package",
