@@ -423,7 +423,10 @@ async fn guardian_model_freezes_the_selected_model_across_settings_changes_and_c
     Mock::given(method("POST"))
         .and(path("/codex/responses"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+            ResponseTemplate::new(200).set_body_raw(
+                format!("data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_scope_capture\"}}}}\n\n{CAPTURE_COMPLETED_SSE}"),
+                "text/event-stream",
+            ),
         )
         .expect(4)
         .mount(&server)
@@ -463,12 +466,20 @@ async fn guardian_model_freezes_the_selected_model_across_settings_changes_and_c
             expected
         );
         let mut session = None;
+        let mut cost = None;
         while let Some(event) = stream.next().await {
-            if let Some(state) = event.unwrap().session_update() {
+            let event = event.unwrap();
+            for fact in event.canonical_facts() {
+                if let GatewayEvent::CalculatedCost(value) = fact {
+                    cost = Some(value.total().amount().scaled());
+                }
+            }
+            if let Some(state) = event.session_update() {
                 session = state.payload().get("reviewer_model").cloned();
             }
         }
         assert_eq!(session, Some(json!(expected)));
+        assert_eq!(cost, (expected == REVIEW).then_some(0));
         let sent = captured_request_body(server.received_requests().await.unwrap().last().unwrap());
         assert_eq!(sent["model"], expected);
         if previous.is_some() {

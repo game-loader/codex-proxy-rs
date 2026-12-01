@@ -2670,10 +2670,14 @@ JSON 或 SSE 完整结束后按最终累计用量保存一次费用快照
 `provider` 使用 `GET` 的 `defaults` 返回的已注册 Provider ID，包括 `openai`、`xai`、`antigravity` 和 `newapi`；
 没有内置价目的 Provider 返回空对象，仍可添加人工标准价
 
+`openai` 和 `newapi` 对 `codex-auto-review` 采用本地零价策略。标准档的输入、输出、缓存读取和写入均按 0 USD 计费，管理员可覆盖这些单价
+
 `newapi` 只使用 `standard` 档。内置价包括同名 GPT 模型的 OpenAI 标准档、Kimi 官方价、
 [Z.ai 国际站 GLM‑5.3 价](https://docs.z.ai/guides/overview/pricing)及
-[DeepSeek Flash 的 USD 高峰价](https://api-docs.deepseek.com/quick_start/pricing/)，含官方旧 ID
-`deepseek-v4-flash` 和 `deepseek-v4-flash-vision-exp`。GLM‑5.3 和 DeepSeek Flash 的缓存写入 Token 按未命中输入价计
+[DeepSeek 的 USD 高峰价](https://api-docs.deepseek.com/quick_start/pricing/)。
+`deepseek-v4-pro` 的未命中输入、缓存命中输入和输出单价分别为 1.32、0.044 和 3.96 USD / 百万 Token；
+`deepseek-flash` 及其旧 ID `deepseek-v4-flash`、`deepseek-v4-flash-vision-exp` 分别为 0.30、0.006 和 1.20。
+GLM‑5.3 和这两款 DeepSeek 的缓存写入 Token 均按未命中输入价计
 
 DeepSeek 直连的高峰为北京时间周一至周五 09:00–12:00、14:00–18:00，中国法定节假日全天、周末及其余时段为半价。
 中转费用固定使用高峰参考价估算。`glm-5.4` 暂按 GLM‑5.3 标准档作本地估算。管理员可按实际中转单价覆盖

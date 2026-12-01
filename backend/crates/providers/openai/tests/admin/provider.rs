@@ -469,6 +469,7 @@ async fn copying_builtin_prices_keeps_cache_read_and_write_fallback_costs() {
     .unwrap();
     let prices = bundle.admin.pricing_catalog();
     for model in [
+        "codex-auto-review",
         "gpt-4",
         "gpt-4o",
         "gpt-6.2-astra",

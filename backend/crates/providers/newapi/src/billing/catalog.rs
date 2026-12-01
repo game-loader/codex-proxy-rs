@@ -16,6 +16,11 @@ type Rates = (&'static str, &'static str, &'static str, &'static str);
 // Kimi 缓存写入单价随 TTL 档位变化且中转不回报档位，按未命中输入价计
 // k3-256k 为 new-api 渠道别名，按 Kimi K3 计价
 const PRICING_RULES: &[(&[&str], Rates)] = &[
+    // 专用审核模型采用本地标准价
+    (
+        &[gateway_protocol::openai::CODEX_AUTO_REVIEW_MODEL],
+        ("0", "0", "0", "0"),
+    ),
     (&["gpt-6.2-astra"], ("8", "40", "0.4", "10")),
     (&["gpt-6-astra"], ("10", "50", "1", "12.5")),
     (&["gpt-6.2-sol", "gpt-6.1-sol"], ("2", "10", "0.1", "2.5")),
@@ -35,8 +40,9 @@ const PRICING_RULES: &[(&[&str], Rates)] = &[
     // 缓存存储限时免费，写入 Token 仍按未命中输入价计
     // GLM-5.4 暂用 5.3 的本地估价，管理员可按中转商报价覆盖
     (&["glm-5.3", "glm-5.4"], ("1.4", "4.4", "0.26", "1.4")),
-    // 来源：https://api-docs.deepseek.com/quick_start/pricing/ ，2026-11-24 核验
+    // 来源：https://api-docs.deepseek.com/quick_start/pricing/ ，2026-12-01 核验
     // 中转不提供官方折扣是否适用的依据，固定采用 USD 高峰参考价
+    (&["deepseek-v4-pro"], ("1.32", "3.96", "0.044", "1.32")),
     (
         &[
             "deepseek-flash",

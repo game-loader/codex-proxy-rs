@@ -63,10 +63,12 @@ fn unconfigured_models_use_builtin_prices() {
     );
     assert_eq!(total(admin.as_ref(), "unknown-model", None), None);
     for (model, expected) in [
+        ("codex-auto-review", "0"),
         ("gpt-6.2-astra", "5.2"),
         ("gpt-6.2-sol", "1.3"),
         ("glm-5.3", "0.814"),
         ("glm-5.4", "0.814"),
+        ("deepseek-v4-pro", "0.5676"),
         ("deepseek-flash", "0.1554"),
         ("deepseek-v4-flash", "0.1554"),
         ("deepseek-v4-flash-vision-exp", "0.1554"),
@@ -102,7 +104,14 @@ fn overrides_take_precedence_by_band_and_multiplier() {
         )]),
     };
     // 0.1M × 1 + 0.1M × 1
-    for model in ["k3.1-pro-highspeed", "glm-5.3", "glm-5.4", "deepseek-flash"] {
+    for model in [
+        "k3.1-pro-highspeed",
+        "glm-5.3",
+        "glm-5.4",
+        "deepseek-flash",
+        "deepseek-v4-pro",
+        "codex-auto-review",
+    ] {
         assert_eq!(
             total(admin.as_ref(), model, Some(&custom)).as_deref(),
             Some("0.2")

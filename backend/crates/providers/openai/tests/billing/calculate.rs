@@ -21,6 +21,22 @@ fn billing_usage(
 }
 
 #[test]
+fn codex_auto_review_has_explicit_zero_token_prices() {
+    let usage = billing_usage(1_000_000, 100_000, 900_000, 20_000);
+    let cost = openai_billing_breakdown("codex-auto-review", usage, None).unwrap();
+    assert_eq!(cost.total_amount().amount().scaled(), 0);
+    let custom: ModelPriceOverride = serde_json::from_value(json!({
+        "multiplierBps": 10_000,
+        "bands": {"standard": {"input": "1", "output": "1", "cacheRead": "0", "cacheWrite": "1"}}
+    }))
+    .unwrap();
+    let cost =
+        openai_billing_breakdown_with_override("codex-auto-review", usage, None, Some(&custom))
+            .unwrap();
+    assert_eq!(cost.total_amount().amount().canonical(), "0.2");
+}
+
+#[test]
 fn astra_billing_should_preserve_components_across_tiers_and_context_boundary() {
     // 每百万 token 的美元价格，依次为输入、缓存读取、缓存写入与输出
     for (tier, input, expected, multiplier) in [

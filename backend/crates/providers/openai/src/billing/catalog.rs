@@ -162,6 +162,17 @@ struct PricingRule {
 // 已按 https://developers.openai.com/api/docs/deprecations 核验至 2026-09-13，
 // 移除已关闭的型号；仅宣布弃用但尚未到关闭日期的型号继续保留
 const PRICING_RULES: &[PricingRule] = &[
+    // 本地审核模型的标准档显式计零，其他未登记的档位沿用缺价语义
+    PricingRule {
+        model: gateway_protocol::openai::CODEX_AUTO_REVIEW_MODEL,
+        pricing: ModelPricing {
+            standard: TokenRates {
+                explicit_cache: true,
+                ..TokenRates::ZERO
+            },
+            ..ModelPricing::new(0, 0, 0)
+        },
+    },
     // GPT-6.2 的 Ultrafast 使用官方价目表中的 6 倍常规价，核验日期 2026-11-18
     PricingRule {
         model: "gpt-6.2-astra",
