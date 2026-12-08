@@ -7,6 +7,29 @@ use super::{
 use gateway_core::account::{AccountCatalogObservation, StoredAccountCatalog};
 
 impl PgProviderAccountRepository {
+    pub(super) async fn carry_model_catalog(
+        transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        account_id: &str,
+        previous_revision: i64,
+        revision: i64,
+        etag: &str,
+    ) -> Result<bool, sqlx::Error> {
+        // 取得账号 CAS 行锁后用新语句读目录，覆盖刚刚在锁前提交的首次观测
+        let result = sqlx::query(
+            "update provider_account_model_catalogs c set credential_revision = a.credential_revision
+             from provider_accounts a where a.id = $1 and c.account_id = a.id
+               and c.credential_revision = $2 and a.credential_revision = $3
+               and c.etag = $4 and c.plan_type is not distinct from a.plan_type",
+        )
+        .bind(account_id)
+        .bind(previous_revision)
+        .bind(revision)
+        .bind(etag)
+        .execute(&mut **transaction)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     pub(super) async fn load_model_catalogs(
         &self,
         provider: &ProviderKind,
@@ -64,11 +87,14 @@ impl PgProviderAccountRepository {
         observation: &AccountCatalogObservation,
         document: &[u8],
     ) -> Result<bool, CoreStoreError> {
+        // 相同正文复用旧 TOAST 值，定期复查只更新账号观测，减少正文重写及 WAL
         let result = sqlx::query("insert into provider_account_model_catalogs (account_id, credential_revision, plan_type, observed_at, document, etag)
             select a.id, a.credential_revision, a.plan_type, $4, $5, $6 from provider_accounts a
             where a.id=$1 and a.credential_revision=$2 and a.plan_type is not distinct from $3 for share
             on conflict (account_id) do update set credential_revision=excluded.credential_revision, plan_type=excluded.plan_type,
-            etag=excluded.etag, observed_at=excluded.observed_at, document=excluded.document
+            etag=excluded.etag, observed_at=excluded.observed_at, document=case
+                when provider_account_model_catalogs.document_hash=excluded.document_hash
+                then provider_account_model_catalogs.document else excluded.document end
             where provider_account_model_catalogs.credential_revision < excluded.credential_revision or
             (provider_account_model_catalogs.credential_revision=excluded.credential_revision and provider_account_model_catalogs.observed_at <= excluded.observed_at)")
             .bind(observation.account_id.as_str()).bind(i64::try_from(observation.revision.get()).map_err(|_|CoreStoreError::new(CoreStoreErrorKind::InvalidData))?)

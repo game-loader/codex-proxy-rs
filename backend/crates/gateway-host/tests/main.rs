@@ -7,6 +7,7 @@ mod feishu;
 mod logging;
 mod official_plugins;
 mod outbound;
+mod peer;
 mod plugin_distribution;
 mod pricing;
 mod process;

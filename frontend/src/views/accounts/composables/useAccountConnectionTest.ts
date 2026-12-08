@@ -1,3 +1,4 @@
+import type { SelectOption } from '@codex-proxy/ui'
 import type { Account, AccountModelsResponse } from '@/api'
 import { CheckCircle2, Clock3, Wifi, XCircle } from '@lucide/vue'
 import { useEventSource } from '@vueuse/core'
@@ -13,11 +14,6 @@ import { errorMessage } from '@/utils/operation'
 
 type ConnectionTestStatus = 'idle' | 'running' | 'success' | 'error'
 type ConnectionTestLogTone = 'normal' | 'info' | 'success' | 'danger'
-
-interface ConnectionTestModelOption {
-  label: string
-  value: string
-}
 
 interface ConnectionTestLog {
   key: string
@@ -127,7 +123,16 @@ function parseConnectionTestEvent(raw: string): ConnectionTestEvent | null {
   return value as ConnectionTestEvent
 }
 
-function connectionTestFailureText(event: ConnectionTestFailureEvent) {
+function connectionTestFailureText(event: ConnectionTestFailureEvent, provider?: string) {
+  if (provider === 'antigravity' && event.source === 'upstream') {
+    if (event.upstreamStatus === 401)
+      return t('accounts.connectionTest.errors.googleCredentials')
+    if (event.upstreamStatus === 403) {
+      return event.providerErrorCode === 'VALIDATION_REQUIRED'
+        ? t('accounts.connectionTest.errors.googleVerification')
+        : t('accounts.connectionTest.errors.googleAccessDenied')
+    }
+  }
   if (event.source === 'provider' && event.sendState === 'not_sent') {
     switch (event.proxyHint) {
       case 'invalid_configuration': return t('accounts.connectionTest.errors.proxyInvalid')
@@ -179,7 +184,7 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
   const loadingConnectionTestModels = computed(() => modelsRequest.loading.value && modelsRequestMode.value === 'load')
   const refreshingConnectionTestModels = computed(() => modelsRequest.loading.value && modelsRequestMode.value === 'refresh')
   const connectionTestSelectedModel = shallowRef('')
-  const connectionTestModelOptions = ref<ConnectionTestModelOption[]>([])
+  const connectionTestModelOptions = ref<SelectOption[]>([])
   const connectionTestStreamUrl = shallowRef<string>()
   const {
     data: connectionTestStreamMessage,
@@ -398,7 +403,7 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
       recordConnectionTestFailure(
         `failure-${event.source || 'unknown'}`,
         connectionTestFailureLabel(event),
-        connectionTestFailureText(event),
+        connectionTestFailureText(event, testingAccount.value?.provider),
         connectionTestFailureDiagnostics(event),
         event,
       )
@@ -415,10 +420,10 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
     modelsRequestMode.value = refresh ? 'refresh' : 'load'
     connectionTestError.value = ''
     try {
-      const result = await (refresh ? refreshAccountModels : getAccountModels)(
-        { accountId: account.id },
-        { signal: modelsRequest.signal },
-      )
+      const requestOptions = { signal: modelsRequest.signal }
+      const result = refresh
+        ? await refreshAccountModels({ accountId: account.id, provider: account.provider }, requestOptions)
+        : await getAccountModels({ accountId: account.id }, requestOptions)
       if (!modelsRequest.isCurrent(requestId))
         return
       applyConnectionTestModels(result.models, account, refresh)
@@ -452,7 +457,13 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
           labels.set(id, id)
       }
     }
-    connectionTestModelOptions.value = Array.from(labels, ([value, label]) => ({ value, label }))
+    connectionTestModelOptions.value = Array.from(labels, ([value, label]) => ({
+      value,
+      label,
+      description: value === label
+        ? undefined
+        : value,
+    }))
     connectionTestSelectedModel.value = labels.has(previousSelection)
       ? previousSelection
       : connectionTestModelOptions.value[0]?.value || ''

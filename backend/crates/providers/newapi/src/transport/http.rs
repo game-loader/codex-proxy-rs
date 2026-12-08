@@ -119,7 +119,7 @@ pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Durati
     headers
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
-        .and_then(gateway_protocol::openai::parse_retry_after_seconds)
+        .and_then(gateway_protocol::http::parse_retry_after_seconds)
         .map(Duration::from_secs)
 }
 

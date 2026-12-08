@@ -58,8 +58,25 @@ pub(crate) struct ResponseContext {
 }
 
 pub(crate) fn events(
+    response: Response,
+    context: ResponseContext,
+) -> impl Stream<Item = Result<ProviderEvent, ProviderError>> + Send + 'static {
+    response_events(response, context, unwrap_frame)
+}
+
+pub(crate) fn genai_events(
+    response: Response,
+    context: ResponseContext,
+) -> impl Stream<Item = Result<ProviderEvent, ProviderError>> + Send + 'static {
+    response_events(response, context, |data| {
+        Ok(Bytes::copy_from_slice(data.as_bytes()))
+    })
+}
+
+fn response_events(
     mut response: Response,
     context: ResponseContext,
+    frame_body: fn(&str) -> Result<Bytes, ProviderError>,
 ) -> impl Stream<Item = Result<ProviderEvent, ProviderError>> + Send + 'static {
     let ResponseContext {
         stream,
@@ -76,7 +93,7 @@ pub(crate) fn events(
         let observation = ProviderResponseObservation::new(
             UpstreamTransport::new("http").map_err(|_| sent(Kind::ProviderInfrastructureUnavailable))?,
         ).with_status_code(response.status().as_u16());
-        let mut decoder = SseEventDecoder::default();
+        let mut decoder = SseEventDecoder::with_max_event_bytes(256 * 1024 * 1024);
         let mut json_body = Vec::new();
         let mut observed = GenerateContentObservation::default();
         let mut started = None;
@@ -108,7 +125,7 @@ pub(crate) fn events(
                 vec![SseEvent { event: None, data, id: None, retry: None }]
             };
             for frame in frames {
-                let inner = unwrap_frame(&frame.data)?;
+                let inner = frame_body(&frame.data)?;
                 let value: Value = serde_json::from_slice(&inner).map_err(|_| sent(Kind::Protocol))?;
                 if value.get("error").is_some_and(Value::is_object) {
                     let status=value.get("error").and_then(|e|e.get("code")).and_then(Value::as_u64).and_then(|code|u16::try_from(code).ok());

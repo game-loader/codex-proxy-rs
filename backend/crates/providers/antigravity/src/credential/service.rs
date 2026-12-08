@@ -32,6 +32,30 @@ use serde_json::Value;
 use std::{sync::Arc, time::SystemTime};
 use uuid::Uuid;
 
+pub(crate) enum Authentication {
+    OAuth(Material),
+    ApiKey(super::api_key::ApiKeyMaterial),
+}
+
+impl Authentication {
+    pub(crate) fn is_direct_account_kind(kind: &str) -> bool {
+        kind == "oauth"
+    }
+
+    pub(crate) fn token(&self) -> &str {
+        match self {
+            Self::OAuth(material) => &material.access_token,
+            Self::ApiKey(material) => &material.api_key,
+        }
+    }
+    pub(crate) fn into_token(self) -> String {
+        match self {
+            Self::OAuth(material) => material.access_token,
+            Self::ApiKey(material) => material.api_key,
+        }
+    }
+}
+
 pub(crate) struct CredentialService {
     pub(super) kind: ProviderKind,
     pub(super) accounts: Arc<dyn ProviderAccountStore>,
@@ -58,6 +82,40 @@ impl CredentialService {
             release,
         }
     }
+    pub(crate) async fn background_refresh_enabled(&self) -> Result<bool, ProviderAdminError> {
+        let settings = self
+            .runtime_policy
+            .load_provider_settings(&self.kind)
+            .await
+            .map_err(|e| error(Kind::Unavailable).with_source(e))?;
+        settings
+            .as_ref()
+            .map_or(Ok(true), Self::parse_background_refresh)
+    }
+
+    pub(crate) fn parse_background_refresh(
+        settings: &OpaqueProviderData,
+    ) -> Result<bool, ProviderAdminError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct AccountQueries {
+            #[serde(default = "scheduled")]
+            background_refresh: bool,
+        }
+        const fn scheduled() -> bool {
+            true
+        }
+        serde_json::from_value::<AccountQueries>(Value::Object(
+            settings.expose_to_provider().clone(),
+        ))
+        .map(|value| value.background_refresh)
+        .map_err(|e| {
+            error(Kind::Invalid)
+                .with_public_message("Antigravity 账号查询设置无效")
+                .with_source(e)
+        })
+    }
+
     pub(super) async fn request_profile(
         &self,
     ) -> Result<crate::profile::ClientProfile, ProviderAdminError> {
@@ -72,6 +130,9 @@ impl CredentialService {
         }
     }
     pub(crate) fn material(&self, current: &LoadedCredential) -> Result<Material, ProviderError> {
+        if current.account.authentication_kind() != "oauth" {
+            return Err(unsent(ProviderErrorKind::InvalidRequest));
+        }
         let material: Material = serde_json::from_value(serde_json::Value::Object(
             current.credential.expose_to_provider().clone(),
         ))
@@ -86,6 +147,18 @@ impl CredentialService {
             return Err(unsent(ProviderErrorKind::Unauthorized));
         }
         Ok(material)
+    }
+
+    pub(crate) fn authentication(
+        &self,
+        current: &LoadedCredential,
+    ) -> Result<super::Authentication, ProviderError> {
+        if current.account.authentication_kind() == super::api_key::API_KEY {
+            return super::api_key::ApiKeyMaterial::load(current)
+                .map(super::Authentication::ApiKey)
+                .map_err(|_| unsent(ProviderErrorKind::ProviderInfrastructureUnavailable));
+        }
+        self.material(current).map(super::Authentication::OAuth)
     }
 }
 pub(super) struct RefreshGuards {
@@ -123,7 +196,7 @@ impl CredentialService {
                 .with_source(e)
             })?;
         if loaded.account.provider() != &self.kind
-            || loaded.account.authentication_kind() != "oauth"
+            || !matches!(loaded.account.authentication_kind(), "oauth" | "api_key")
         {
             return Err(error(Kind::NotFound));
         }
@@ -207,6 +280,7 @@ impl CredentialService {
         let account_id = ProviderAccountId::new(format!("acct_{}", Uuid::now_v7().simple()))
             .map_err(|_| error(Kind::Internal))?;
         Ok(PreparedCredentialCreate {
+            preserve_catalog_etag: Some(grant.material.registration.clone()),
             account_id,
             provider_kind: self.kind.clone(),
             name,
@@ -231,6 +305,9 @@ impl CredentialService {
         &self,
         current: &LoadedCredential,
     ) -> Result<PreparedCredentialRotation, ProviderAdminError> {
+        if current.account.authentication_kind() != "oauth" {
+            return Err(error(Kind::Unsupported));
+        }
         let guards = self.lock_rotation(&current.account).await?;
         let previous: Material = serde_json::from_value(Value::Object(
             current.credential.expose_to_provider().clone(),
@@ -260,12 +337,13 @@ impl CredentialService {
                 return Err(failure);
             }
             Err(failure) => {
-                self.defer_refresh(current).await?;
+                self.defer_refresh(current, previous.registration).await?;
                 return Err(failure);
             }
             Ok(grant) => grant,
         };
         self.rotation(&current.account, grant, guards)
+            .map(PreparedCredentialRotation::preserving_credential_state)
     }
 
     pub(super) fn rotation(
@@ -289,6 +367,7 @@ impl CredentialService {
             email: grant.email,
             plan_type: None,
             preserve_profile: true,
+            preserve_catalog_etag: Some(grant.material.registration.clone()),
             preserve_credential_state: false,
             preserve_access_token_expiry: false,
             provider_material: document(grant.material)?,

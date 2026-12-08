@@ -22,6 +22,17 @@ use super::{map_store_error, publish_committed};
 /// API 消费的 Runtime settings 管理服务
 #[async_trait]
 pub trait SettingsService: Send + Sync {
+    async fn preview_prompt_rewrite(
+        &self,
+        request: gateway_core::settings::prompt_rewrite::PromptRewritePreviewRequest,
+    ) -> Result<gateway_core::settings::prompt_rewrite::PromptRewritePreviewResult, AdminError>
+    {
+        request
+            .rule
+            .preview(&request.text)
+            .map_err(|_| AdminError::invalid("正则表达式无效或超出编译大小限制"))
+    }
+
     async fn preview_privacy_policy(
         &self,
         _request: gateway_core::settings::privacy::PrivacyPreviewRequest,
@@ -117,7 +128,22 @@ fn validate_settings(command: &ReplaceRuntimeSettings) -> Result<(), AdminError>
     )
     .map_err(|_| AdminError::invalid("运行时设置不满足约束"))?;
     command.values.validate().map_err(|field| match field {
-        "openai_request_country" => AdminError::invalid("请求国家必须是两位大写 ASCII 字母"),
+        "prompt_rewrite_rules" => AdminError::invalid("正则表达式无效或超出编译大小限制"),
+        "openai_websocket_pool.fast_path_budget_ms" => {
+            AdminError::invalid("WS 建连等待时间须为 1–15000 毫秒")
+        }
+        "openai_websocket_pool.max_age_ms"
+        | "openai_websocket_pool.idle_timeout_ms"
+        | "openai_websocket_pool.max_connecting" => {
+            AdminError::invalid("WS 连接寿命、空闲回收时间和最大并发建连数必须大于零")
+        }
+        "openai_request_settings.residency"
+        | "openai_request_settings.account_routing_override" => {
+            AdminError::invalid("数据驻留和账号路由必须是有效的单行请求头值")
+        }
+        "openai_request_settings.request_country" => {
+            AdminError::invalid("请求国家必须是两位大写 ASCII 字母")
+        }
         _ => AdminError::invalid("运行时设置不满足约束"),
     })
 }
@@ -143,7 +169,8 @@ impl SettingsService for DefaultSettingsService {
         &self,
     ) -> Result<crate::model::pricing::PricingSyncPreview, AdminError> {
         let scope = self.providers.pricing_source_scope();
-        self.pricing_source.fetch(&scope).await
+        let prices = self.pricing_source.fetch(&scope).await?;
+        scope.project(prices)
     }
 
     async fn sync_pricing(
@@ -385,12 +412,24 @@ impl SettingsService for DefaultSettingsService {
                     ))
                 })?;
         }
-        if !command.request_profile_updates.is_empty() {
+        if !command.request_profile_updates.is_empty()
+            || !command.values.provider_settings.is_empty()
+        {
             let current = self
                 .store
                 .load_runtime_settings()
                 .await
                 .map_err(|error| map_store_error(error, "runtime settings"))?;
+            command.values.provider_settings.retain(|kind, settings| {
+                current.values.provider_settings.get(kind) != Some(settings)
+            });
+            for (kind, settings) in &command.values.provider_settings {
+                self.providers
+                    .require(kind)
+                    .map_err(|error| super::map_provider_error(error, "provider settings"))?
+                    .validate_settings(settings)
+                    .map_err(|error| super::map_provider_error(error, "provider settings"))?;
+            }
             for (kind, update) in &command.request_profile_updates {
                 let provider = self
                     .providers

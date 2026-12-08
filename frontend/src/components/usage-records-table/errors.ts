@@ -1,4 +1,4 @@
-import type { UsageErrorFacts } from '@/api'
+import type { UsageErrorFacts, UsageListRecord, UsageRecord } from '@/api'
 import { t } from '@/i18n'
 
 export type UsageErrorRecord = UsageErrorFacts & {
@@ -56,10 +56,56 @@ export function usageSendStateText(state: string) {
   }
 }
 
-export function usageErrorReason(code: string | null): string | undefined {
+function gatewayErrorMessage(kind: string | null, message: string | null) {
+  if (kind === 'process_interrupted') {
+    if (message === 'request did not reach a terminal state')
+      return t('usage.error.processInterrupted')
+    if (message === 'request recovery lease is missing')
+      return t('usage.error.requestTrackingLost')
+  }
+  return message
+}
+
+export function usageErrorMessage(
+  record: Pick<UsageRecord, 'errorKind' | 'logicalOutcome'>,
+  message: string | null,
+  upstreamMessage: string | null | undefined,
+) {
+  if (upstreamMessage)
+    return upstreamMessage
+  const saved = message?.trim()
+  return saved && saved !== record.logicalOutcome
+    ? gatewayErrorMessage(record.errorKind, saved.replace(/^OpenAI upstream failure: /, ''))
+    : t('usage.error.noDetails')
+}
+
+export function usageErrorSummary(record: UsageListRecord): string {
+  const reason = usageErrorReason(record.errorKind) || usageErrorReason(record.errorCode)
+  if (reason)
+    return reason
+
+  // 历史限流分类也包含额度耗尽，只有记录了具体原因才能进一步区分
+  if (record.errorKind === 'rate_limited' || record.errorCode === 'rate_limited')
+    return t('usage.error.requestLimited')
+
+  const upstreamClosed = record.websocketCloseCode != null
+    || record.upstreamConnectionExitReason === 'upstream_close'
+    || record.upstreamConnectionExitReason === 'normal_close'
+  if (record.errorKind === 'upstream_unavailable' && upstreamClosed)
+    return t('usage.error.upstreamConnectionClosed')
+
+  return gatewayErrorMessage(record.errorKind, record.errorMessage) || record.errorCode || record.errorKind
+    || (record.websocketCloseCode != null
+      ? `WS ${record.websocketCloseCode}`
+      : t('usage.error.noDetails'))
+}
+
+function usageErrorReason(code: string | null): string | undefined {
   switch (code) {
     case 'no_available_provider': return t('usage.error.noAvailableProvider')
-    case 'rate_limited':
+    case 'account_pool_quota_exhausted':
+    case 'quota_exhausted': return t('accounts.fields.quotaExhausted')
+    case 'upstream_capacity_unavailable': return t('usage.error.upstreamCapacityUnavailable')
     case 'rate_limit_exceeded': return t('common.errors.rateLimited')
     case 'invalid_request': return t('common.errors.invalidParameters')
     case 'upstream_connection_closed': return t('usage.error.upstreamConnectionClosed')

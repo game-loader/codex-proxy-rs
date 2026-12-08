@@ -197,7 +197,7 @@ impl NewApiProvider {
         // 中间件追加的业务头原样转交；认证与传输头由本 Provider 持有
         for header in headers {
             let (name, value) = header.into_parts();
-            if gateway_protocol::openai::is_transport_managed_request_header(&name)
+            if gateway_protocol::http::is_transport_managed_request_header(&name)
                 || name.eq_ignore_ascii_case("authorization")
             {
                 continue;
@@ -325,6 +325,7 @@ fn request_body(generate: &GenerateRequest, upstream_model: &str) -> Result<Valu
 
 fn model_capabilities() -> ModelCapabilities {
     ModelCapabilities::new(BTreeSet::from([OperationKind::Generate]), None)
+        .with_generation_protocol(RESPONSES_PROTOCOL)
         .with_upstream_feature_validation()
         .with_feature(Feature::Tools, SupportLevel::Unknown)
         .with_feature(Feature::Reasoning, SupportLevel::Unknown)

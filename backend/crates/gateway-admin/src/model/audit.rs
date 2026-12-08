@@ -13,6 +13,7 @@ pub enum MutationAuditOperation {
     AdminApiKeyChanged { exists: bool },
     AccountGroupCreate,
     AccountGroupUpdate,
+    AccountScheduleUpdate,
     AccountGroupEnabled { enabled: bool },
     AccountGroupDelete,
     ClientApiKeyResetBudget,
@@ -48,6 +49,7 @@ pub enum MutationAuditOperation {
     OutboundProxyUpdate,
     OutboundProxyDelete,
     OutboundProxyTest,
+    ProxyTestTargetsUpdate,
     AccountGroupPluginReconcile,
     ClientApiKeyPluginReconcile,
     ClientApiKeyExternalProvision,
@@ -74,6 +76,7 @@ impl MutationAuditOperation {
                 "runtime_settings",
             ),
             Self::AccountGroupCreate => ("create", "account_group"),
+            Self::AccountScheduleUpdate => ("update", "account_schedule"),
             Self::AccountGroupUpdate => ("update", "account_group"),
             Self::AccountGroupEnabled { enabled } => {
                 (if enabled { "enable" } else { "disable" }, "account_group")
@@ -113,6 +116,7 @@ impl MutationAuditOperation {
             Self::OutboundProxyCreate => ("create", "outbound_proxy"),
             Self::OutboundProxyUpdate => ("update", "outbound_proxy"),
             Self::OutboundProxyDelete => ("delete", "outbound_proxy"),
+            Self::ProxyTestTargetsUpdate => ("update", "proxy_test_targets"),
             Self::OutboundProxyTest => ("test", "outbound_proxy"),
             Self::AccountGroupPluginReconcile => ("plugin_reconcile", "account_group"),
             Self::ClientApiKeyPluginReconcile => ("plugin_reconcile", "client_api_key"),

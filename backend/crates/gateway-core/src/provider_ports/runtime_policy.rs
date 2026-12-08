@@ -13,6 +13,21 @@ pub trait ProviderRuntimePolicyPort: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// 读取指定平台的全局运行设置，字段及缺省行为由该 Provider 定义
+    fn load_provider_settings<'a>(
+        &'a self,
+        _provider: &'a ProviderKind,
+    ) -> BoxFuture<'a, Result<Option<OpaqueProviderData>, ProviderStoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// 后台 OpenAI 操作读取当前全局请求设置
+    fn load_openai_request_settings(
+        &self,
+    ) -> BoxFuture<'_, Result<crate::settings::OpenAiRequestSettings, ProviderStoreError>> {
+        Box::pin(async { Ok(Default::default()) })
+    }
+
     /// 原子推进预热执行游标，重启或时钟回拨后不重复领取已消费的时刻
     fn claim_warmup_slot<'a>(
         &'a self,

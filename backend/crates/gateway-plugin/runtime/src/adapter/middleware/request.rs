@@ -17,7 +17,7 @@ use gateway_plugin_sdk::{
         MiddlewareTransport as WireMiddlewareTransport,
     },
 };
-use gateway_protocol::openai::sse::parse_sse_events;
+use gateway_protocol::openai::sse::{parse_sse_events, sse_frame_end};
 
 use crate::{
     RpcError, RpcStream,
@@ -48,7 +48,7 @@ pub(super) async fn invoke(
         return Err(MiddlewareError::Fault);
     }
     let invocation = MiddlewareInvocation::new(&context, request, next, entry.instance_id.clone());
-    let (protocol, headers, payload) = match invocation.request_parts() {
+    let (protocol, headers, payload) = match invocation.request_parts(entry.omit_body) {
         Ok(projection) => projection,
         Err(_) => return recover_rpc(&entry, &invocation, RpcError::Context(None)).await,
     };
@@ -94,6 +94,7 @@ pub(super) async fn invoke(
         scope,
     )?;
     let head = MiddlewareRequestHead {
+        body_omitted: entry.omit_body,
         settings_sources: invocation.settings_sources(),
         settings: invocation
             .settings()
@@ -563,7 +564,7 @@ fn valid_plugin_frame(framing: MiddlewareFraming, bytes: &[u8]) -> bool {
             serde_json::from_slice::<serde::de::IgnoredAny>(bytes).is_ok()
         }
         MiddlewareFraming::SseEvent => {
-            (bytes.ends_with(b"\n\n") || bytes.ends_with(b"\r\n\r\n"))
+            sse_frame_end(bytes) == Some(bytes.len())
                 && std::str::from_utf8(bytes).is_ok_and(|event| parse_sse_events(event).is_ok())
         }
         MiddlewareFraming::RawBytes => true,

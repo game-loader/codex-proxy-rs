@@ -10,12 +10,14 @@ export interface SystemUpdatePolicy {
 
 export interface SystemVersion {
   version: string
+  instanceId: string
+  restartSupported: boolean
   gitSha: string
   buildTime: string
   deploymentMode: string
   deploymentModeLabel: string
-  updateChannel: string
-  latestVersion: string
+  updateChannel: SystemUpdateChannel | 'unknown'
+  latestVersion: string | null
   hasUpdate: boolean
   updateCached: boolean
   updateWarning: string | null
@@ -24,7 +26,7 @@ export interface SystemVersion {
 export interface SystemUpdateDetail {
   policy: SystemUpdatePolicy
   currentVersion: string
-  latestVersion: string
+  latestVersion: string | null
   hasUpdate: boolean
   deploymentMode: string
   deploymentModeLabel: string
@@ -114,10 +116,11 @@ export interface SystemRestartPlan {
   incompatiblePlugins: { instanceId: string, name: string, reason: string }[]
 }
 
-export function checkSystemRestart() {
+export function checkSystemRestart(options: RequestOptions = {}) {
   return request<SystemRestartPlan>({
     url: '/api/admin/system/restart/check',
     method: 'GET',
+    ...options,
   })
 }
 

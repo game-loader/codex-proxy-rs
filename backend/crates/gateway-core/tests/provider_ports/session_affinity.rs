@@ -37,8 +37,10 @@ fn candidate(id: &str, busy: bool) -> AccountCandidate {
         inherited_concurrency: None,
         signals: AccountRuntimeSignals {
             in_flight: u32::from(busy),
+            recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
+            daily_used_percent: None,
             quota_reset_windows: None,
             quota_remaining_rank: None,
             cooldown: None,
@@ -57,6 +59,7 @@ fn context(mode: AccountAffinity) -> AccountSelectionContext {
         excluded_accounts: Default::default(),
         busy_accounts: Default::default(),
         preferred_account: None,
+        bound_session_account: None,
         preferred_account_overrides_weight: false,
         round_robin_cursor: 0,
         eligibility: AccountEligibilityPolicy::Enforce,

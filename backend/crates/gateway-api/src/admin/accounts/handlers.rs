@@ -12,6 +12,7 @@ where
     S: SessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
+        .merge(super::schedules::router::<S>())
         .merge(super::import_tasks::router::<S>())
         .route("/api/admin/accounts", get(list_accounts::<S>))
         .route(
@@ -182,6 +183,15 @@ async fn import_accounts<S>(
 where
     S: SessionState + Send + Sync,
 {
+    super::credentials::validate_platform_icons(
+        &state,
+        request
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.platform_icon.as_deref())
+            .as_slice(),
+    )
+    .await?;
     let (provider, command) = request
         .into_command(auth.context().mutation_context())
         .map_err(map_wire_error)?;
@@ -232,6 +242,15 @@ async fn complete_account_authorization<S>(
 where
     S: SessionState + Send + Sync,
 {
+    super::credentials::validate_platform_icons(
+        &state,
+        request
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.platform_icon.as_deref())
+            .as_slice(),
+    )
+    .await?;
     let (provider, command) = request
         .into_command(auth.context().mutation_context())
         .map_err(map_wire_error)?;
@@ -255,21 +274,21 @@ async fn update_account<S>(
 where
     S: SessionState + Send + Sync,
 {
+    super::credentials::validate_platform_icons(
+        &state,
+        request.platform_icon.as_deref().as_slice(),
+    )
+    .await?;
     let (command, connection) = request.into_command().map_err(map_wire_error)?;
     let context = auth.context().mutation_context();
     let result = if let Some(provider_material) = connection {
         let account_id = ProviderAccountId::new(command.account_id.clone())
             .map_err(|_| AdminError::internal())?;
-        let provider = state
-            .admin_services()
-            .accounts()
-            .account_provider(&account_id)
-            .await
-            .map_err(map_service_error)?;
         let result = state
             .admin_services()
             .credentials()
-            .for_provider(&provider)
+            .for_account(&account_id)
+            .await
             .map_err(map_service_error)?
             .rotate(RotateCredential {
                 mutation: CredentialMutation {

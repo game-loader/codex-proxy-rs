@@ -8,6 +8,7 @@ use axum::http::{HeaderName, HeaderValue, StatusCode};
 use gateway_core::engine::EngineError;
 use gateway_core::error::ProviderErrorKind;
 use gateway_core::event::ProviderResponseHeader;
+use gateway_protocol::http::{RESPONSE_REQUEST_ID_HEADERS, preferred_response_request_id};
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 
@@ -119,9 +120,12 @@ pub(super) fn response_metadata_event(
     response_headers: &[ProviderResponseHeader],
 ) -> String {
     let mut headers = response_event_headers(response_headers);
+    let client_request_id = preferred_response_request_id(|name| headers.get(name)?.as_str())
+        .unwrap_or(request_id)
+        .to_owned();
     headers
         .entry("x-request-id".to_owned())
-        .or_insert_with(|| Value::String(request_id.to_owned()));
+        .or_insert(Value::String(client_request_id));
     json!({
         "type": "response.metadata",
         "headers": headers,
@@ -130,10 +134,14 @@ pub(super) fn response_metadata_event(
 }
 
 fn response_event_headers(response_headers: &[ProviderResponseHeader]) -> Map<String, Value> {
-    let connection_options = super::super::response_connection_options(response_headers);
+    let connection_options =
+        crate::data_plane::headers::response_connection_options(response_headers);
     let mut headers = Map::new();
     for header in response_headers {
-        if !super::super::response_header_is_forwardable(header.name(), &connection_options) {
+        if !crate::data_plane::headers::response_header_is_forwardable(
+            header.name(),
+            &connection_options,
+        ) {
             continue;
         }
         let Ok(name) = HeaderName::from_bytes(header.name().as_bytes()) else {
@@ -145,7 +153,7 @@ fn response_event_headers(response_headers: &[ProviderResponseHeader]) -> Map<St
         let Ok(value) = std::str::from_utf8(header.value()) else {
             continue;
         };
-        if matches!(name.as_str(), "x-request-id" | "x-oai-request-id")
+        if RESPONSE_REQUEST_ID_HEADERS.contains(&name.as_str())
             && (value.trim().is_empty() || http_value.to_str().is_err())
         {
             continue;
@@ -169,12 +177,21 @@ pub(super) fn initial_engine_error_event(
     };
     let upstream = provider.and_then(|error| error.client_visible_upstream_response());
     // 最终失败响应优先于会话快照，避免混入先前 attempt 或 opening 的关联头
-    let mut headers =
-        response_event_headers(upstream.map_or(response_headers, |response| response.headers()));
+    let mut headers = if let Some((provider, response)) = provider.zip(upstream) {
+        let mut headers = response.headers().to_vec();
+        provider.extend_client_retry_headers(&mut headers, &[]);
+        response_event_headers(&headers)
+    } else {
+        response_event_headers(response_headers)
+    };
     if upstream.is_none() {
+        if let Some(seconds) = crate::client_error::retry_after_seconds(&gateway) {
+            headers.insert("retry-after".to_owned(), Value::String(seconds.to_string()));
+        }
         // 会话 opening 身份不证明当前失败属于该请求；仅保留其他允许的会话头
-        headers.remove("x-request-id");
-        headers.remove("x-oai-request-id");
+        for name in RESPONSE_REQUEST_ID_HEADERS {
+            headers.remove(name);
+        }
     }
     let status = if provider
         .is_some_and(|error| error.kind() == ProviderErrorKind::UpstreamCapacityUnavailable)
@@ -208,10 +225,11 @@ pub(super) fn initial_engine_error_event(
         Some(request_id),
         headers,
     )
+    .to_string()
 }
 
 fn has_request_id(headers: &Map<String, Value>) -> bool {
-    headers.contains_key("x-request-id") || headers.contains_key("x-oai-request-id")
+    preferred_response_request_id(|name| headers.get(name)?.as_str()).is_some()
 }
 
 pub(super) fn error_event(
@@ -222,7 +240,7 @@ pub(super) fn error_event(
     param: Option<&str>,
     request_id: Option<&str>,
     mut headers: Map<String, Value>,
-) -> String {
+) -> Value {
     let mut error = Map::new();
     error.insert("type".to_owned(), Value::String(error_type.to_owned()));
     error.insert("code".to_owned(), Value::String(code.to_owned()));
@@ -256,12 +274,10 @@ pub(super) fn error_event(
         event.insert("headers".to_owned(), Value::Object(headers));
     }
     let event = Value::Object(event);
-    capacity_error_for_client(&event)
-        .unwrap_or(event)
-        .to_string()
+    capacity_error_for_client(&event).unwrap_or(event)
 }
 
-pub(super) fn connection_limit_event() -> String {
+pub(super) fn connection_limit_event() -> Value {
     error_event(
         StatusCode::BAD_REQUEST,
         "invalid_request_error",

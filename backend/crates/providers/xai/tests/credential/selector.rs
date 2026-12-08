@@ -139,8 +139,10 @@ impl SelectorFixture {
                 input.account_id,
                 AccountRuntimeSignals {
                     in_flight: 0,
+                    recent_requests: 0,
                     last_started_at: None,
                     quota_reset_at: None,
+                    daily_used_percent: None,
                     quota_reset_windows: None,
                     quota_remaining_rank: None,
                     cooldown: None,
@@ -271,6 +273,7 @@ impl SelectorFixture {
         let outcome = self
             .store
             .compare_and_swap_quota(QuotaObservation {
+                merge_base: None,
                 quota_pause: None,
                 expected_connection: None,
                 plan_type: None,

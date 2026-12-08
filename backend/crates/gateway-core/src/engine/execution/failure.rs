@@ -24,6 +24,14 @@ pub(super) fn authentication_gateway_error(error: ClientAuthenticationError) -> 
 
 pub(super) fn map_routing_error(error: crate::validation::RoutingError) -> GatewayError {
     match error {
+        crate::validation::RoutingError::WebSearchUnavailable => GatewayError::new(
+            GatewayErrorKind::InvalidRequest,
+            crate::validation::WEB_SEARCH_UNAVAILABLE_MESSAGE,
+        ),
+        crate::validation::RoutingError::InvalidReasoningVariant => GatewayError::new(
+            GatewayErrorKind::InvalidRequest,
+            "A supported reasoning effort is required for this model group.",
+        ),
         crate::validation::RoutingError::GroupModelDenied => GatewayError::new(
             GatewayErrorKind::PolicyDenied,
             crate::validation::GROUP_MODEL_DENIED_MESSAGE,
@@ -40,11 +48,17 @@ pub(super) fn map_routing_error(error: crate::validation::RoutingError) -> Gatew
                 "Mapped model unavailable for this API key. Check the model mapping."
             },
         ),
-        crate::validation::RoutingError::NoCapableProvider { .. }
-        | crate::validation::RoutingError::NoCapableProviderEndpoint { .. }
-        | crate::validation::RoutingError::EmptyAccountScope => GatewayError::new(
+        crate::validation::RoutingError::NoCapableProvider { .. } => GatewayError::new(
             GatewayErrorKind::NoAvailableProvider,
-            "No provider can execute this request.",
+            "The gateway cannot select a provider for this model and the requested capabilities.",
+        ),
+        crate::validation::RoutingError::NoCapableProviderEndpoint { .. } => GatewayError::new(
+            GatewayErrorKind::NoAvailableProvider,
+            "No eligible provider is available for the requested API endpoint.",
+        ),
+        crate::validation::RoutingError::EmptyAccountScope => GatewayError::new(
+            GatewayErrorKind::NoAvailableProvider,
+            "This API key has no accounts in its scope. Add accounts or check its enabled account groups.",
         ),
         crate::validation::RoutingError::UnsupportedProviderEndpoint { .. } => GatewayError::new(
             GatewayErrorKind::Unsupported,
@@ -69,7 +83,7 @@ pub fn gateway_error_from_engine(error: &EngineError) -> GatewayError {
         EngineError::EmptyRoutingPlan | EngineError::ProviderNotRegistered { .. } => {
             GatewayError::new(
                 GatewayErrorKind::NoAvailableProvider,
-                "No provider is available.",
+                "The gateway has no available provider for this request.",
             )
         }
         EngineError::Store(source) => {

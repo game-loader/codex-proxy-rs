@@ -206,6 +206,7 @@ async fn connect(
                 )
                 .with_timezone(config.timezone),
             ),
+            Arc::new(postgres::account_schedules::PgScheduleStore(pool.clone())),
             Arc::new(postgres::PgProxyRepository::new(pool.clone())),
         ),
         Arc::new(AuthStoreAdapter {
@@ -270,7 +271,10 @@ async fn connect(
         ),
         continuation,
         (
-            Arc::new(postgres::PgRuntimeSnapshotRepository::new(pool.clone())),
+            Arc::new(
+                postgres::PgRuntimeSnapshotRepository::new(pool.clone())
+                    .with_timezone(config.timezone),
+            ),
             Arc::new(redis::RedisRuntimeChangeRepository::new(
                 redis_client,
                 REDIS_NAMESPACE,
@@ -304,6 +308,21 @@ async fn connect(
         oauth_pending,
         diagnostics.clone(),
     );
+    let recent_requests = if matches!(mode, StoreMode::Runtime) && !read_only {
+        let persistence = gateway_core::engine::RecentRequestPersistence::new(
+            provider_ports.account_feedback(),
+            Arc::new(redis::RedisRecentRequestRepository::new(
+                redis_connection.clone(),
+                REDIS_NAMESPACE,
+            )?),
+        );
+        if let Err(error) = persistence.restore().await {
+            tracing::warn!(%error, "近期请求统计恢复失败，将重新积累");
+        }
+        Some(persistence)
+    } else {
+        None
+    };
     let worker_leader_lease = Arc::new(redis::worker_lease::RedisWorkerLeaderLeasePort::new(
         credential_leases,
     ));
@@ -325,6 +344,7 @@ async fn connect(
                 admission_release_writer,
                 budget_writer,
                 lease_cleanup,
+                recent_requests,
             )?,
             None,
         ),

@@ -17,7 +17,7 @@ use crate::{
     model::{
         AdminError,
         peer_link::{PeerLinkExport, PeerLinkLimits},
-        provider_credentials::{ProviderQuotaReadRequest, explicit_plan_type},
+        provider_credentials::ProviderQuotaReadRequest,
     },
     ports::{
         provider::ProviderAdminRegistry,
@@ -104,7 +104,7 @@ impl PeerLinkService for DefaultPeerLinkService {
             .get_client_key(client.policy().key_id())
             .await
             .map_err(|error| map_store_error(error, "client API key"))?
-            .filter(|key| key.enabled)
+            .filter(|key| key.is_active())
             .ok_or(PeerLinkError::Unauthorized)?;
         let budget_observed_at = Utc::now();
         let sharing = intersect_sharing(frozen_sharing, key.peer_sharing);
@@ -200,9 +200,15 @@ impl PeerLinkService for DefaultPeerLinkService {
             let mut window_count = 0usize;
             let mut by_provider = BTreeMap::new();
             for account in &accounts {
-                // 仅公开套餐时只补读缺失套餐的本地额度，不回源刷新或扩大公开范围
+                // 部分 Provider 从额度快照读取套餐展示名，仅有账号套餐 ID 仍需补读
                 if !sharing.share_quota
-                    && explicit_plan_type(account.plan_type.as_deref()).is_some()
+                    && self
+                        .providers
+                        .plan_type_display(
+                            account.provider_kind.as_str(),
+                            account.plan_type.as_deref(),
+                        )
+                        .is_some()
                 {
                     continue;
                 }

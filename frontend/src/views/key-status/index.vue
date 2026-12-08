@@ -32,7 +32,7 @@ const tone = computed(() => {
   if (rate.value >= degradedThreshold) {
     return {
       label: t('keyStatus.degraded'),
-      dot: 'bg-yellow-500',
+      dot: 'bg-z-warning',
     }
   }
   return {

@@ -3,6 +3,8 @@
 use super::*;
 use crate::transport::protocol::responses::is_replaceable_response_prelude;
 use gateway_core::error::{ProxyConnectionHint, TransientRetryPolicy};
+use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
+use gateway_protocol::http::preferred_response_request_id;
 
 /// OpenAI 失败对 Smart 账号分数的结构化 reason 闭集
 ///
@@ -40,6 +42,34 @@ pub fn openai_failure_affects_account_score(error: &ProviderError) -> bool {
     openai_account_score_failure_reason(error).is_some_and(is_openai_account_score_failure_reason)
 }
 
+pub(super) enum ModelCooldown {
+    Unsupported,
+    RateLimited(std::time::SystemTime),
+}
+
+impl ModelCooldown {
+    fn for_account(
+        &self,
+        account: &ProviderAccount,
+        model: &UpstreamModelId,
+    ) -> ProviderScopedCooldown {
+        let (until, rate_limit) = match self {
+            Self::Unsupported => (
+                std::time::SystemTime::now() + Duration::from_secs(30 * 60),
+                None,
+            ),
+            Self::RateLimited(until) => (*until, Some(*until)),
+        };
+        ProviderScopedCooldown::new(
+            account.id().clone(),
+            account.revision(),
+            ProviderCooldownScope::upstream_model(model.clone()),
+            until,
+        )
+        .with_rate_limited_until(rate_limit)
+    }
+}
+
 pub(super) struct MappedProviderFailure {
     pub(super) error: ProviderError,
     pub(super) websocket_transport_retryable: bool,
@@ -47,10 +77,11 @@ pub(super) struct MappedProviderFailure {
     /// 原始上游错误描述，仅在凭据错误状态下持久化
     pub(super) error_message: Option<String>,
     pub(super) cyber_policy_failure: bool,
-    pub(super) model_unsupported: bool,
+    pub(super) model_cooldown: Option<ModelCooldown>,
     pub(super) set_cookie_headers: Vec<String>,
     pub(super) response_origin: Option<Url>,
     pub(super) rate_limit_headers: Vec<(String, String)>,
+    pub(super) headers_observed_at: Option<std::time::SystemTime>,
     pub(super) observation: Option<ProviderResponseObservation>,
     pub(super) capture_response_cookies: bool,
 }
@@ -63,10 +94,11 @@ impl MappedProviderFailure {
             account_failure: None,
             error_message: None,
             cyber_policy_failure: false,
-            model_unsupported: false,
+            model_cooldown: None,
             set_cookie_headers: Vec::new(),
             response_origin: None,
             rate_limit_headers: Vec::new(),
+            headers_observed_at: None,
             observation: None,
             capture_response_cookies: false,
         }
@@ -182,6 +214,7 @@ impl ReplayBoundary {
 }
 
 pub(super) struct OpenAiFailureContext<'a> {
+    pub(super) authentication: &'a crate::credential::CodexRuntimeAuthentication,
     pub(super) client: &'a CodexBackendClient,
     pub(super) selector: &'a CodexCredentialSelector,
     pub(super) quota: &'a Arc<CodexCredentialQuotaService>,
@@ -342,15 +375,16 @@ pub(super) async fn apply_failure(
         context.quota,
         account,
         &failure.rate_limit_headers,
+        failure.headers_observed_at,
         context.image_endpoint,
         false,
     )
     .await;
-    if failure.model_unsupported
+    if let Some(model_cooldown) = &failure.model_cooldown
         && let Some(model) = context.upstream_model
         && let Err(error) = context
             .selector
-            .record_model_unsupported(account, model)
+            .record_model_cooldown(model_cooldown.for_account(account, model))
             .await
     {
         tracing::warn!(account_id = %account.id(), error = %error,
@@ -377,7 +411,12 @@ pub(super) async fn apply_failure(
             .await;
         if let Err(error) = context
             .selector
-            .record_failure(account, account_failure, failure.error_message.clone())
+            .record_failure(
+                account,
+                context.authentication,
+                account_failure,
+                failure.error_message.clone(),
+            )
             .await
         {
             tracing::warn!(
@@ -550,7 +589,7 @@ pub(super) fn apply_websocket_recovery_policy(
         return;
     }
     // 明确账号拒绝走已有换号路径，业务瞬态失败走请求内退避，不消耗 WS 传输预算
-    if failure.model_unsupported
+    if matches!(failure.model_cooldown, Some(ModelCooldown::Unsupported))
         || (failure.error.replay_is_safe()
             && (failure.account_failure.is_some()
                 || matches!(
@@ -692,16 +731,10 @@ pub(super) fn continuation_replay_required_error(reason: &'static str) -> Provid
 }
 
 fn continuation_replay_error(reason: &'static str, send_state: UpstreamSendState) -> ProviderError {
-    ProviderError::new(ProviderErrorKind::ContinuationRecoveryRequired, send_state)
-    .with_continuation_failure(ContinuationFailure::HistoryUnavailable)
-    .with_continuation_recovery_disposition(
-        ContinuationRecoveryDisposition::ClientReplayRequired,
-    )
-    .with_continuation_unavailable_reason(reason)
+    ProviderError::responses_replay_required(reason, send_state)
     .with_diagnostic(ProviderDiagnostic::new(
         "previous response is unavailable in the selected upstream scope; client replay is required",
     ))
-    .with_client_visible_upstream_error(continuation_replay_error_detail())
     .with_client_visible_upstream_response(continuation_replay_response(Vec::new()))
 }
 
@@ -731,24 +764,19 @@ pub(super) fn continuation_recovery_error(
 
     let mut headers: Vec<ProviderResponseHeader> = error
         .client_visible_upstream_response()
-        .map(|response| {
-            response
-                .headers()
-                .iter()
-                // 额度窗口的等待时间不适用于客户端重建历史
-                .filter(|header| {
-                    !header.name().eq_ignore_ascii_case("retry-after")
-                        && !header.name().eq_ignore_ascii_case("retry-after-ms")
-                })
-                .cloned()
-                .collect()
-        })
+        .map(|response| response.headers().to_vec())
         .unwrap_or_default();
     // 流内拒绝没有原始 HTTP 失败响应，仍需把该次失败的关联 ID 交给 HTTP 客户端
-    if !headers.iter().any(|header| {
-        header.name().eq_ignore_ascii_case("x-request-id")
-            || header.name().eq_ignore_ascii_case("x-oai-request-id")
-    }) && let Some(request_id) = error.upstream_request_id()
+    if preferred_response_request_id(|name| {
+        let header = headers
+            .iter()
+            .find(|header| header.name().eq_ignore_ascii_case(name))?;
+        let value = reqwest::header::HeaderValue::from_bytes(header.value()).ok()?;
+        value.to_str().ok()?;
+        std::str::from_utf8(header.value()).ok()
+    })
+    .is_none()
+        && let Some(request_id) = error.upstream_request_id()
     {
         headers.push(ProviderResponseHeader::new(
             "x-request-id",
@@ -757,21 +785,24 @@ pub(super) fn continuation_recovery_error(
     }
     // 丢弃仍未交付的前导与额度错误帧，避免原错误覆盖客户端恢复投影
     // 已交付的 Lite 前导不在此批次内，语义输出后的失败不进入此分支
-    drop(error.take_atomic_client_events());
+    let events = error.take_atomic_client_events();
+    error.extend_client_retry_headers(&mut headers, &events);
     error
         .with_continuation_failure(ContinuationFailure::HistoryUnavailable)
         .with_continuation_recovery_disposition(
             ContinuationRecoveryDisposition::ClientReplayRequired,
         )
         .with_continuation_unavailable_reason("quota_exhausted")
-        .with_client_visible_upstream_error(continuation_replay_error_detail())
+        .with_client_visible_upstream_error(
+            ClientVisibleUpstreamError::previous_response_not_found(),
+        )
         .with_client_visible_upstream_response(continuation_replay_response(headers))
 }
 
 fn continuation_replay_response(
     headers: Vec<ProviderResponseHeader>,
 ) -> ClientVisibleUpstreamResponse {
-    let detail = continuation_replay_error_detail();
+    let detail = ClientVisibleUpstreamError::previous_response_not_found();
     let body = json!({"error": {
         "message": detail.message(),
         "code": detail.code(),
@@ -783,14 +814,6 @@ fn continuation_replay_response(
         Bytes::from(body.to_string()),
     )
     .with_headers(headers)
-}
-
-fn continuation_replay_error_detail() -> ClientVisibleUpstreamError {
-    ClientVisibleUpstreamError::new(
-        PREVIOUS_RESPONSE_NOT_FOUND_MESSAGE,
-        Some(PREVIOUS_RESPONSE_NOT_FOUND_CODE.to_owned()),
-        Some("invalid_request_error".to_owned()),
-    )
 }
 
 pub(super) fn map_stream_error(error: CodexClientError) -> MappedProviderFailure {
@@ -1641,11 +1664,26 @@ pub(super) fn map_upstream_failure(
         account_failure: account_failure(&failure),
         error_message: failure.client_message,
         cyber_policy_failure,
-        model_unsupported: category == CodexFailureCategory::ModelUnsupported,
+        model_cooldown: match category {
+            CodexFailureCategory::ModelUnsupported => Some(ModelCooldown::Unsupported),
+            CodexFailureCategory::TurnRateLimited => {
+                // 流内错误的 Retry-After 从错误发生时计时，不能使用早先的连接响应头时间
+                let now = std::time::SystemTime::now();
+                let duration = failure
+                    .retry_after_seconds
+                    .map(Duration::from_secs)
+                    .unwrap_or(crate::credential::DEFAULT_RATE_LIMIT_COOLDOWN);
+                Some(ModelCooldown::RateLimited(
+                    now.checked_add(duration).unwrap_or(now),
+                ))
+            }
+            _ => None,
+        },
         // 普通 5xx 与未知流内错误不足以证明容量拒绝，不能用于冻结账号
         set_cookie_headers: failure.set_cookie_headers,
         response_origin: failure.response_origin,
         rate_limit_headers: failure.rate_limit_headers,
+        headers_observed_at: failure.headers_observed_at,
         observation,
         capture_response_cookies: !matches!(
             category,
@@ -1700,7 +1738,7 @@ fn upstream_failure_summary(
         }
         CodexFailureCategory::RateLimited => (ProviderErrorKind::RateLimited, "上游请求频率受限"),
         CodexFailureCategory::TurnRateLimited => {
-            (ProviderErrorKind::RateLimited, "当前对话轮次受到限流")
+            (ProviderErrorKind::RateLimited, "当前账号的模型请求频率受限")
         }
         CodexFailureCategory::CloudflareChallenge => {
             (ProviderErrorKind::Unavailable, "Cloudflare 要求验证请求")

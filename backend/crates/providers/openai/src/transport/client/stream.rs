@@ -3,7 +3,7 @@
 use gateway_core::diagnostics::{StreamCapture, StreamFormat, TraceContext, diagnostic_json};
 
 use std::{
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -89,7 +89,7 @@ impl CodexBackendClient {
         // Guardian 专用 HTTP 客户端使用默认 ResponsesOptions，普通 OAuth 及主审流使用 zstd
         let compress = self.protocol == OpenAiUpstreamProtocol::Codex
             && !upstream_request
-                .oauth_guardian_role(&self.middleware_headers)
+                .effective_guardian_role(&self.middleware_headers)
                 .is_some_and(CodexGuardianRole::uses_sampler_transport);
         if compress {
             headers.insert(CONTENT_ENCODING, HeaderValue::from_static("zstd"));
@@ -125,7 +125,8 @@ impl CodexBackendClient {
             );
         }
         let body = if compress {
-            zstd::stream::encode_all(std::io::Cursor::new(body), 3)
+            compress_request_body(body)
+                .await
                 .map_err(CodexClientError::RequestCompression)?
         } else {
             body
@@ -348,23 +349,6 @@ impl CodexBackendClient {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
-        // 且位于首字节前的关键路径上
-        if websocket_audit_dir().is_some() {
-            let artifact = websocket_audit_artifact_from_attempt(
-                &websocket_request,
-                opening.connection.opening_audit_snapshot(),
-                // 插件准备后只由受控 wire capture 记录实际正文，不把原生 JSON 冒充最终帧
-                self.outbound_middleware
-                    .is_none()
-                    .then(|| websocket_payload_audit_snapshot(&websocket_request)),
-            );
-            if let Err(error) =
-                write_websocket_audit_artifact_from_env(&artifact, self.timezone).await
-            {
-                tracing::warn!(error = %error, "Failed to write Codex WebSocket audit artifact");
-            }
-        }
         let mut connection_profile = websocket_connection_profile(
             &headers,
             &self.middleware_headers,
@@ -435,7 +419,7 @@ impl CodexBackendClient {
                 self.egress_key
             )
         });
-        let prepared = prepare_response_create_request_with_pool(
+        let mut prepared = prepare_response_create_request_with_pool(
             &opening,
             pool,
             &self.websocket_origin_breaker,
@@ -444,9 +428,38 @@ impl CodexBackendClient {
                 .unwrap_or(&self.websocket_origin_key),
             fast_path_budget,
             requirement.requires_websocket(),
-            Some(DEFAULT_STREAM_IDLE_TIMEOUT),
+            self.websocket_pool.as_deref().map_or(
+                Some(DEFAULT_STREAM_IDLE_TIMEOUT),
+                CodexWebSocketPool::stream_idle_timeout,
+            ),
         )
         .await;
+        let can_reduce_history = self.protocol == OpenAiUpstreamProtocol::Codex
+            && plugin_payload.is_none()
+            && requirement == TransportRequirement::NewChain
+            && request.stream()
+            && !request.websocket_frame
+            && request.downstream_websocket_connection_id.is_none();
+        if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
+            socket.prepare_http_history(can_reduce_history.then_some(&mut websocket_request));
+        }
+        // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
+        // 且位于首字节前的关键路径上
+        if websocket_audit_dir().is_some() {
+            let artifact = websocket_audit_artifact_from_attempt(
+                request,
+                opening.connection.opening_audit_snapshot(),
+                // 插件准备后只由受控 wire capture 记录实际正文，不把原生 JSON 冒充最终帧
+                self.outbound_middleware
+                    .is_none()
+                    .then(|| websocket_payload_audit_snapshot(&websocket_request)),
+            );
+            if let Err(error) =
+                write_websocket_audit_artifact_from_env(&artifact, self.timezone).await
+            {
+                tracing::warn!(error = %error, "Failed to write Codex WebSocket audit artifact");
+            }
+        }
         let prepared = match prepared {
             Ok(WebSocketFastPath::Ready(prepared)) => prepared,
             Ok(WebSocketFastPath::Missed) => {
@@ -633,6 +646,7 @@ impl CodexBackendClient {
                 } = *route;
                 let exchange = execute_prepared_response_create_request_stream(
                     &websocket_request,
+                    request.generate(),
                     prepared,
                     context.response_control.cloned(),
                     context
@@ -782,6 +796,7 @@ fn websocket_connection_profile(
         "user-agent",
         "version",
         X_OPENAI_MEMGEN_REQUEST_HEADER,
+        "x-codex-installation-id",
         "x-codex-guardian",
         "x-openai-internal-codex-residency",
         "x-openai-fedramp",
@@ -905,6 +920,23 @@ fn observe_http_sse_rate_limits(
     ))
 }
 
+async fn compress_request_body(body: Vec<u8>) -> std::io::Result<Vec<u8>> {
+    // 压缩不能占用 Tokio worker；先限并发再提交，取消后由工作线程持有名额直到结束
+    static WORKERS: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    let workers = WORKERS.get_or_init(|| {
+        tokio::sync::Semaphore::new(
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+        )
+    });
+    let permit = workers.acquire().await.map_err(std::io::Error::other)?;
+    tokio_util::task::AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        zstd::stream::encode_all(std::io::Cursor::new(body), 3)
+    }))
+    .await
+    .map_err(std::io::Error::other)?
+}
+
 async fn append_http_sse_rate_limit_updates(
     frames: Vec<SseFrame>,
     updates: &CodexRateLimitUpdates,
@@ -922,7 +954,10 @@ async fn append_http_sse_rate_limit_updates(
             let Some(rate_limits) = events::parse_rate_limits_event_raw(&event.data) else {
                 continue;
             };
-            observations.push(rate_limits);
+            observations.push(crate::transport::CodexRateLimitObservation {
+                rate_limits,
+                observed_at: std::time::SystemTime::now(),
+            });
         }
     }
     if !observations.is_empty() {

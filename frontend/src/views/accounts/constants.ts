@@ -14,6 +14,7 @@ export interface AccountQuotaWindowEntry {
 export const usageWindowLabels = computed<Record<AccountUsage['windowKind'], string>>(() => ({
   general: t('accounts.usage.windows.general'),
   daily: t('accounts.usage.windows.daily'),
+  recent_week: t('accounts.usage.windows.recentWeek'),
   weekly: t('accounts.usage.windows.weekly'),
   monthly: t('accounts.usage.windows.monthly'),
   quota: t('accounts.usage.windows.quota'),
@@ -34,7 +35,7 @@ export const accountColumns = computed(() => (defineTableColumns<Account>([
     label: t('accounts.account'),
     kind: 'identity',
     size: '2xl',
-    sortable: 'email',
+    sortable: 'name',
   },
   {
     key: 'provider',
@@ -139,12 +140,10 @@ export const errorReasonLabels = computed<Record<AccountErrorReason, string>>(()
 }))
 
 export function visibleSummaryQuotaWindows(windows: AccountQuotaWindow[]) {
-  const known = [...windows]
-    .filter(window => window.group !== 'other')
-    .sort(compareQuotaWindows)
+  const known = windows.filter(window => window.group !== 'other')
   return known.length > 0
-    ? known
-    : [...windows].sort(compareQuotaWindows)
+    ? known.sort(compareQuotaWindows)
+    : orderedPanelQuotaWindows(windows)
 }
 
 export function orderedPanelQuotaWindows(windows: AccountQuotaWindow[]) {

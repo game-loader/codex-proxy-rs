@@ -46,11 +46,11 @@ use gateway_admin::{
         },
         provider_credentials::{
             AuthorizationCommit, AuthorizationStarted, CompleteAuthorization, CredentialDetails,
-            CredentialImportCommit, CredentialImportResult, CredentialMutationResult,
-            CredentialRotationCommit, PrepareCredentialImport, PrepareCredentialRefresh,
-            PrepareCredentialRotation, PreparedAuthorizationCommit, PreparedCredentialImport,
-            PreparedCredentialRotation, ProviderExport, ProviderExportCredentialInput,
-            ProviderModels, ProviderQuota,
+            CredentialExportScope, CredentialImportCommit, CredentialImportResult,
+            CredentialMutationResult, CredentialRotationCommit, PrepareCredentialImport,
+            PrepareCredentialRefresh, PrepareCredentialRotation, PreparedAuthorizationCommit,
+            PreparedCredentialImport, PreparedCredentialRotation, ProviderExport,
+            ProviderExportCredentialInput, ProviderModels, ProviderQuota,
         },
         settings::{
             AdminApiKey, AdminApiKeyMutation, ModelMappings, ReplaceRuntimeSettings,
@@ -210,6 +210,7 @@ impl AdminTestFixture {
                 unused.clone(),
                 unused.clone(),
                 account_groups.clone(),
+                unused.clone(),
                 Arc::new(proxies::MemoryProxies::default()),
             ),
             auth.clone(),
@@ -233,6 +234,13 @@ impl AdminTestFixture {
         let provider_quota_gate = Arc::new(Mutex::new(None));
         let provider_models = Arc::new(Mutex::new(None));
         let providers: Vec<Arc<dyn ProviderAdmin>> = vec![
+            Arc::new(UnusedProvider::new(
+                "antigravity",
+                Arc::clone(&provider_error),
+                Arc::clone(&provider_quota),
+                Arc::clone(&provider_quota_gate),
+                Arc::clone(&provider_models),
+            )),
             Arc::new(UnusedProvider::new(
                 "openai",
                 Arc::clone(&provider_error),
@@ -341,6 +349,10 @@ impl ClientDistributionResolver for StaticClientDistribution {
 pub(super) struct AdminTestState(AdminServices);
 
 impl SessionState for AdminTestState {
+    async fn platform_icon_names(&self) -> std::io::Result<std::collections::HashSet<String>> {
+        Ok(["DeepSeek".to_owned()].into())
+    }
+
     fn admin_services(&self) -> &AdminServices {
         &self.0
     }
@@ -554,13 +566,22 @@ impl gateway_admin::ports::pricing::PricingSource for StaticPricingSource {
     async fn fetch(
         &self,
         _: &gateway_admin::ports::pricing::PricingSourceScope,
-    ) -> Result<gateway_admin::model::pricing::PricingSyncPreview, gateway_admin::model::AdminError>
+    ) -> Result<gateway_admin::ports::pricing::ExternalPrices, gateway_admin::model::AdminError>
     {
-        Ok(gateway_admin::model::pricing::PricingSyncPreview {
-            prices: serde_json::from_value(serde_json::json!({"openai":{"gpt-5.4":{
-                "multiplierBps":10000,"bands":{"standard":{"input":"2.5","output":"15","cacheRead":"0.25","cacheWrite":"0"}}
-            }}})).expect("prices"), skipped: vec![],
-        })
+        let price = gateway_admin::ports::pricing::ExternalModelPrice {
+            standard: serde_json::from_value(serde_json::json!({
+                "input":"2.5","output":"15","cacheRead":"0.25","cacheWrite":"0"
+            }))
+            .expect("rates"),
+            long_context: None,
+            has_audio_input_price: false,
+            has_reasoning_price: false,
+            has_context_pricing: false,
+        };
+        Ok(std::collections::BTreeMap::from([(
+            "openai".into(),
+            std::collections::BTreeMap::from([("gpt-5.4".into(), Some(price))]),
+        )]))
     }
 }
 
@@ -673,13 +694,17 @@ impl SettingsStore for MemorySettingsStore {
                 request_profiles.remove(&provider);
             }
         }
+        let mut values = command.values;
+        let mut provider_settings = std::mem::take(&mut settings.values.provider_settings);
+        provider_settings.append(&mut values.provider_settings);
+        values.provider_settings = provider_settings;
         let updated = RuntimeSettings {
             request_profiles,
             config_revision: next_revision(settings.config_revision),
             model_mappings: command.model_mappings,
             rotation_strategy: command.rotation_strategy,
             updated_at: Utc::now(),
-            values: command.values,
+            values,
         };
         *settings = updated.clone();
         Ok(updated)
@@ -1170,6 +1195,7 @@ impl ClientKeyStore for MemoryClientKeyStore {
         let now = Utc::now();
         Ok(Some(ClientKeySecret::new(
             ClientKeyRecord {
+                validity: Default::default(),
                 peer_sharing: Default::default(),
                 request_profile_overrides: Default::default(),
                 budget: Default::default(),
@@ -1383,10 +1409,17 @@ impl AccountStore for UnusedStore {
         Err(unavailable("plugin credential"))
     }
 
+    async fn credential_export_scopes(
+        &self,
+        _: &[ProviderAccountId],
+    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>> {
+        Err(unavailable("credential export"))
+    }
+
     async fn load_credentials_for_export(
         &self,
         _: &ProviderKind,
-        _: &[ProviderAccountId],
+        _: &[(ProviderAccountId, String)],
     ) -> AdminStoreResult<Vec<ProviderExportCredentialInput>> {
         Err(unavailable("credential export"))
     }
@@ -1512,6 +1545,7 @@ impl AccountRuntimeStore for UnusedStore {
 
     async fn active_rate_limits(&self) -> AdminStoreResult<AccountRuntimeSnapshot> {
         Ok(AccountRuntimeSnapshot {
+            model_cooldowns: BTreeMap::new(),
             cooldown: BTreeMap::new(),
             protection_rules: BTreeMap::new(),
             in_flight: Some(BTreeMap::new()),
@@ -1520,6 +1554,7 @@ impl AccountRuntimeStore for UnusedStore {
 
     async fn account_runtime(&self, _: &[String]) -> AdminStoreResult<AccountRuntimeSnapshot> {
         Ok(AccountRuntimeSnapshot {
+            model_cooldowns: BTreeMap::new(),
             cooldown: BTreeMap::new(),
             protection_rules: BTreeMap::new(),
             in_flight: Some(BTreeMap::new()),
@@ -1787,6 +1822,33 @@ impl UnusedProvider {
 
 #[async_trait]
 impl ProviderAdmin for UnusedProvider {
+    fn plan_type_display(&self, plan_type: &str) -> Option<String> {
+        if self.kind.as_str() == "antigravity" {
+            return None;
+        }
+        Some(
+            match plan_type {
+                "free" => "Free",
+                "plus" => "Plus",
+                "pro" => "Pro",
+                "edu_pro" => "EduPro",
+                "supergrok_plus" => "SupergrokPlus",
+                other => other,
+            }
+            .to_owned(),
+        )
+    }
+
+    fn account_usage_lookback(
+        &self,
+    ) -> gateway_admin::model::provider_credentials::AccountUsageLookback {
+        use gateway_admin::model::provider_credentials::AccountUsageLookback;
+        match self.kind.as_str() {
+            "antigravity" => AccountUsageLookback::RecentWeek,
+            _ => AccountUsageLookback::RollingDay,
+        }
+    }
+
     fn account_capabilities(
         &self,
         _: &ProviderAccountId,
@@ -2024,8 +2086,9 @@ fn test_runtime_settings() -> RuntimeSettings {
         rotation_strategy: RotationStrategy::Smart,
         updated_at: Utc::now(),
         values: gateway_admin::model::settings::RuntimeSettingsValues {
-            openai_oauth_guardian_review_model: true,
-            openai_request_country: Default::default(),
+            provider_settings: Default::default(),
+            openai_websocket_pool: Default::default(),
+            openai_request_settings: Default::default(),
             codex_privacy_policy: Default::default(),
             request_location_enabled: false,
             request_location: Default::default(),
@@ -2050,6 +2113,7 @@ fn test_runtime_settings() -> RuntimeSettings {
             usage_retention_days: 31,
             ops_event_retention_days: 30,
             audit_retention_days: 90,
+            prompt_rewrite_rules: Vec::new(),
             account_error_protection: Default::default(),
             account_warmup_enabled: false,
             account_warmup_cron: "0 8 * * *".to_owned(),
@@ -2137,5 +2201,22 @@ impl gateway_admin::ports::reset_credit_automation::ResetCreditAutomationStore f
         _: Option<&gateway_admin::model::MutationContext>,
     ) -> AdminStoreResult<u64> {
         Err(unavailable("reset-credit automation"))
+    }
+}
+
+#[async_trait::async_trait]
+impl gateway_admin::ports::account_schedules::AccountScheduleStore for UnusedStore {
+    async fn query(
+        &self,
+        _: &gateway_admin::model::account_schedules::ScheduleQuery,
+    ) -> AdminStoreResult<gateway_admin::model::account_schedules::ScheduleList> {
+        unreachable!()
+    }
+    async fn save(
+        &self,
+        _: gateway_admin::model::account_schedules::ScheduleChange,
+        _: &gateway_admin::model::MutationContext,
+    ) -> AdminStoreResult<gateway_admin::model::Revision> {
+        unreachable!()
     }
 }

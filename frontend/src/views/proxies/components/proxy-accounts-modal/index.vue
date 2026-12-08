@@ -141,17 +141,17 @@ watch([
               {{ row.initial }}
             </span>
             <div class="min-w-0 flex-1">
-              <div class="truncate text-z font-heavy text-z-text" :title="row.name">
+              <div class="truncate text-z font-heavy text-z-text">
                 {{ row.displayName }}
               </div>
-              <div v-if="row.email" class="mt-0.5 truncate font-mono text-z-xs font-emphasis text-z-text-quaternary" :title="row.email">
+              <div v-if="row.email" class="mt-0.5 truncate font-mono text-z-xs font-emphasis text-z-text-quaternary">
                 {{ row.email }}
               </div>
             </div>
           </div>
         </template>
         <template #provider="{ row }">
-          <ProviderIconGroup :provider="row.provider" :authentication-kind="row.authenticationKind" />
+          <ProviderIconGroup :platform-icon="row.platformIcon" :provider="row.provider" :authentication-kind="row.authenticationKind" />
         </template>
         <template #plan="{ row }">
           <AccountPlanBadge :upstream="row.upstream" :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay || '—'" />
@@ -166,7 +166,6 @@ watch([
             size="small"
             :aria-label="t('proxies.accounts.removeAction')"
             :disabled="removing"
-            :loading="removing && pendingRemove?.id === row.id"
             @click="requestRemove(row)"
           >
             <Unlink class="size-3.5 text-z-error" />

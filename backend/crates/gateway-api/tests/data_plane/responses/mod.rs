@@ -371,7 +371,6 @@ fn decoder_should_preserve_the_openai_body_and_only_derive_stable_routing_facts(
             ]))
     );
     assert!(!decoded.metadata().stream());
-    assert!(decoded.metadata().store());
 }
 
 #[test]
@@ -1257,16 +1256,12 @@ fn capacity_failure_projection_preserves_wire_metadata_and_original_events() {
                 assert_eq!(sse_data["response"]["error"]["code"], "server_error");
                 assert_eq!(sse_data["response"]["error"]["message"], "busy");
                 assert_eq!(sse_data["response"]["error"]["future"], 42);
-                assert_eq!(
-                    sse_data["response"]["error"]["headers"],
-                    json!({"x-request-id":"req_capacity"})
-                );
+                assert_eq!(sse_data["response"]["error"]["headers"], error["headers"]);
                 let messages = ws.push_websocket(&event);
                 let ws_data: Value = serde_json::from_str(&messages[0]).expect("JSON");
                 if event_type == "error" && status.is_some() {
                     let mut expected = original.clone();
                     expected["error"]["code"] = json!("server_error");
-                    expected["error"]["headers"] = json!({"x-request-id":"req_capacity"});
                     expected["status_code"] = json!(503);
                     assert_eq!(ws_data, expected);
                 } else {

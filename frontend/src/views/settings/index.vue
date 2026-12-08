@@ -7,28 +7,33 @@ import { Save, Undo2 } from '@lucide/vue'
 import { computed, nextTick, reactive, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
+import ProviderSelect from '@/components/ProviderSelect.vue'
 
 import { CLIENT_PROFILE_PROVIDER_IDS, isClientProfileProvider } from '@/providers/catalog'
 
 import AccountAffinityCard from './components/AccountAffinityCard.vue'
 import AccountWarmupCard from './components/AccountWarmupCard.vue'
+import AntigravityQueryCard from './components/AntigravityQueryCard.vue'
 import SettingsBackupSection from './components/backup/index.vue'
+import ClientVersionSettings from './components/client-version/index.vue'
 import ConcurrencyPolicyCard from './components/ConcurrencyPolicyCard.vue'
 import AccountErrorProtectionCard from './components/error-protection/index.vue'
 import GuardianReviewCard from './components/GuardianReviewCard.vue'
 import ModelAliasesCard from './components/ModelAliasesCard.vue'
+import OpenAiRequestCard from './components/OpenAiRequestCard.vue'
 import PricingSection from './components/pricing/index.vue'
 import PrivacyPolicyCard from './components/privacy/index.vue'
-import ProviderSettingsNav from './components/ProviderSettingsNav.vue'
-import RequestCountryCard from './components/RequestCountryCard.vue'
+import PromptRewriteRulesCard from './components/prompt-rewrite/index.vue'
 import RequestHistoryCard from './components/RequestHistoryCard.vue'
 import RequestLocationCard from './components/RequestLocationCard.vue'
 import RequestProfileCard from './components/RequestProfileCard.vue'
 import ResetCreditCard from './components/ResetCreditCard.vue'
+import ResponseBodyLimitCard from './components/ResponseBodyLimitCard.vue'
 import RetryPolicyCard from './components/RetryPolicyCard.vue'
 import RotationStrategyCard from './components/RotationStrategyCard.vue'
 import SettingsAccessSection from './components/settings-access/index.vue'
 import TokenRefreshCard from './components/TokenRefreshCard.vue'
+import WebSocketPoolCard from './components/WebSocketPoolCard.vue'
 import { useSettingsForm } from './composables/useSettingsForm'
 import { useSettingsFormRules } from './composables/useSettingsFormRules'
 import { useSettingsLeaveGuard } from './composables/useSettingsLeaveGuard'
@@ -158,7 +163,7 @@ function resetForm() {
 }
 const backupSection = useTemplateRef<InstanceType<typeof SettingsBackupSection>>('backupSection')
 const hasUnsavedChanges = computed(() => hasChanges.value || !!backupSection.value?.hasChanges)
-const { showLeaveConfirm, confirmLeave } = useSettingsLeaveGuard(hasUnsavedChanges)
+const { showLeaveConfirm, confirmLeave, finishLeave } = useSettingsLeaveGuard(hasUnsavedChanges)
 
 watch(section, (value) => {
   visited.add(value)
@@ -184,7 +189,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
 </script>
 
 <template>
-  <div class="@container/settings w-full" :class="section === 'pricing' ? 'flex h-[calc(100dvh-2rem)] flex-none! flex-col min-[961px]:h-[calc(100dvh-3rem)]' : undefined">
+  <div class="@container/settings w-full" :class="section === 'pricing' ? 'flex h-page flex-none! flex-col' : undefined">
     <ZPageHeader :title="t('navigation.settings')" :description="t('settings.page.description')" />
 
     <div class="mt-4 flex min-h-z-control shrink-0 flex-wrap items-center justify-between gap-3">
@@ -195,7 +200,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
         :options="sectionOptions"
         @update:model-value="switchSection"
       />
-      <ProviderSettingsNav v-if="section === 'upstream'" :model-value="provider" :disabled="disabled" @update:model-value="switchProvider" />
+      <ProviderSelect v-if="section === 'upstream'" :model-value="provider" :providers="CLIENT_PROFILE_PROVIDER_IDS" display="label" class="w-full @sm/settings:w-auto @max-sm/settings:[&>button]:px-2" :aria-label="t('settings.page.providerLabel')" :disabled="disabled" @update:model-value="switchProvider" />
       <div v-if="isBasicSection || hasChanges" class="ml-auto flex items-center justify-end gap-2">
         <span v-if="hasChanges" class="mr-1 size-1.5 shrink-0 rounded-full bg-z-warning" aria-hidden="true" />
         <ZIconButton v-if="hasChanges" :aria-label="t('settings.page.undoAllBasicSettingsChanges')" variant="solid" :disabled="saving || loading || detectingLocation" @click="resetForm">
@@ -249,14 +254,17 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
             />
             <TokenRefreshCard v-model:refresh-margin-seconds="refreshMarginSecondsValue" v-model:refresh-concurrency="refreshConcurrencyValue" />
             <AccountErrorProtectionCard v-model="form.accountErrorProtection" class="col-span-full" :disabled="disabled" />
+            <PromptRewriteRulesCard v-model="form.promptRewriteRules" :ready="!loading && !error" :disabled="disabled" class="col-span-full" />
             <ModelAliasesCard
               :mappings="mappings"
               :loading="loading"
+              class="col-span-full"
               @add-mapping="addMapping"
               @update-mapping="updateMapping"
               @remove-mapping="removeMapping"
             />
             <RequestHistoryCard v-model="usageRetentionDaysValue" />
+            <ResponseBodyLimitCard v-model="responsesMaxDecompressedBodyMiBValue" />
           </div>
         </div>
 
@@ -270,7 +278,8 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
             <div
               v-show="provider === providerId"
               :data-settings-provider="providerId"
-              class="grid min-w-0 gap-5 @6xl/settings:grid-cols-2"
+              class="grid min-w-0 gap-5"
+              :class="providerId === 'antigravity' ? '@3xl/settings:grid-cols-2' : '@6xl/settings:grid-cols-2'"
             >
               <RequestProfileCard
                 v-model="form.providerRequestProfiles"
@@ -278,6 +287,11 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
                 :active="section === 'upstream' && provider === providerId"
                 :disabled="disabled"
                 class="col-span-full"
+              />
+              <AntigravityQueryCard
+                v-if="providerId === 'antigravity'"
+                v-model="form.antigravityBackgroundRefresh"
+                :disabled="disabled"
               />
               <template v-if="providerId === 'openai'">
                 <RequestLocationCard
@@ -287,9 +301,15 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
                   :detecting-location="detectingLocation"
                   @detect-location="detectLocation"
                 />
-                <RequestCountryCard v-model="form.openaiRequestCountry" :disabled="disabled" />
+                <OpenAiRequestCard
+                  v-model:request-country="form.openaiRequestSettings.requestCountry"
+                  v-model:residency="form.openaiRequestSettings.residency"
+                  v-model:account-routing-override="form.openaiRequestSettings.accountRoutingOverride"
+                  :disabled="disabled"
+                />
+                <WebSocketPoolCard v-model="form.openaiWebsocketPool" :disabled="disabled" class="col-span-full" />
                 <GuardianReviewCard
-                  v-model="form.openaiOauthGuardianReviewModel"
+                  v-model="form.openaiRequestSettings.oauthGuardianReviewModel"
                   v-model:reserved-concurrency="openaiGuardianReservedConcurrencyValue"
                   :disabled="disabled"
                 />
@@ -302,7 +322,11 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
                   v-model:enabled="form.accountWarmupEnabled"
                   v-model:cron="form.accountWarmupCron"
                   v-model:model="form.accountWarmupModel"
-                  class="col-span-full"
+                />
+                <ClientVersionSettings
+                  v-model:min-codex-desktop-version="form.minCodexDesktopVersion"
+                  v-model:min-codex-cli-version="form.minCodexCliVersion"
+                  :loading="loading"
                 />
                 <div class="col-span-full min-w-0">
                   <PrivacyPolicyCard v-model="form.codexPrivacyPolicy" :disabled="disabled" />
@@ -315,12 +339,7 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
       <SettingsAccessSection
         v-if="visited.has('runtime')"
         v-show="section === 'runtime'"
-        v-model:min-codex-desktop-version="form.minCodexDesktopVersion"
-        v-model:min-codex-cli-version="form.minCodexCliVersion"
-        v-model:responses-max-decompressed-body-mi-b="responsesMaxDecompressedBodyMiBValue"
         data-settings-section="runtime"
-        :disabled="disabled"
-        :loading="loading"
       />
     </ZForm>
 
@@ -332,7 +351,8 @@ watch(() => !loading.value && route.hash === '#reset-credits', async (ready) => 
       :description="t('settings.page.unsavedChanges.description')"
       :confirm-text="t('settings.page.unsavedChanges.leave')"
       :cancel-text="t('settings.page.unsavedChanges.stay')"
-      @confirm="confirmLeave()"
+      @confirm="confirmLeave"
+      @closed="finishLeave"
     />
   </div>
 </template>

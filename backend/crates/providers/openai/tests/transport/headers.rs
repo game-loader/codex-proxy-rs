@@ -74,6 +74,10 @@ fn websocket_opening_audit_should_redact_sensitive_headers() {
             ),
             ("chatgpt-account-id".to_owned(), "acct-secret".to_owned()),
             ("user-agent".to_owned(), "Codex Desktop/test".to_owned()),
+            (
+                "x-codex-installation-id".to_owned(),
+                "install-secret".to_owned(),
+            ),
             ("x-client-request-id".to_owned(), "req-secret".to_owned()),
             (
                 "x-codex-turn-metadata".to_owned(),
@@ -90,6 +94,7 @@ fn websocket_opening_audit_should_redact_sensitive_headers() {
             "authorization",
             "chatgpt-account-id",
             "user-agent",
+            "x-codex-installation-id",
             "x-client-request-id",
             "x-codex-turn-metadata",
             "x-oai-attestation",
@@ -221,6 +226,7 @@ async fn backend_websocket_should_forward_context_headers_and_preserve_payload_f
     assert_eq!(metadata["x-codex-turn-state"], "turn-state");
     let headers = received_headers.lock().expect("headers lock");
     for (name, expected) in [
+        ("x-codex-installation-id", "install-123"),
         ("x-client-request-id", "cp_derived"),
         ("openai-beta", "responses_websockets=2026-02-06"),
         ("x-codex-turn-metadata", "{\"thread_source\":\"subagent\"}"),
@@ -246,8 +252,6 @@ async fn backend_websocket_should_forward_context_headers_and_preserve_payload_f
     }
     for forbidden in [
         "x-codex-turn-state",
-        "x-codex-installation-id",
-        "x-codex-turn-id",
         "x-openai-internal-codex-residency",
         "accept",
         "content-type",
@@ -355,7 +359,12 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
     let scoped_session = read_header_value(&raw_request, "session-id").unwrap();
     assert_ne!(scoped_session, "session-1");
     assert!(uuid::Uuid::parse_str(scoped_session).is_ok());
+    assert_eq!(
+        read_header_value(&raw_request, "x-codex-installation-id"),
+        Some("3b11bc82-c666-417d-b9ff-2a34fd040385")
+    );
     let mut expected_names = vec![
+        "x-codex-installation-id",
         "authorization",
         "chatgpt-account-id",
         "originator",
@@ -382,8 +391,6 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
     header_names.sort_unstable();
     assert_eq!(header_names, expected_names);
     for forbidden in [
-        "x-codex-installation-id",
-        "x-codex-turn-id",
         "x-openai-internal-codex-residency",
         "sec-ch-ua",
         "sec-ch-ua-mobile",
@@ -459,7 +466,6 @@ async fn backend_http_should_ignore_unrepresentable_protocol_headers_without_blo
     for omitted in [
         "session-id",
         "thread-id",
-        "x-codex-turn-id",
         "x-codex-window-id",
         "x-codex-turn-state",
         "x-codex-turn-metadata",
@@ -525,6 +531,73 @@ async fn backend_http_should_zstd_compress_codex_responses_request_body() {
         serde_json::from_slice(&decompressed).expect("decompressed body should be valid JSON");
     assert_eq!(json["model"], "gpt-test");
     assert_eq!(json["instructions"], "compress me");
+}
+
+#[test]
+fn queued_compression_yields_to_cancellation_and_releases_capacity() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_http_request_with_body(&mut stream).await;
+            write_completed_sse_response(&mut stream).await;
+            request
+        });
+        let mut request = codex_request("gpt-test", "compress after cancellation", Vec::new());
+        request.force_http_sse = true;
+        let client = CodexBackendClient::new(
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+            format!("http://{address}"),
+            test_wire_profile(),
+        );
+
+        // 占满 blocking pool，只有真正让出 reactor 的压缩任务才能被此定时器取消
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        ready.await.unwrap();
+        assert!(
+            timeout(
+                Duration::from_millis(50),
+                client.create_response(&request, request_context("req_cancel_compression", None)),
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            !server.is_finished(),
+            "cancelled preparation must not send upstream"
+        );
+        drop(release);
+        blocker.await.unwrap();
+
+        timeout(
+            Duration::from_secs(5),
+            client.create_response(
+                &request,
+                request_context("req_after_compression_cancel", None),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let raw = server.await.unwrap();
+        let separator = raw.windows(4).position(|part| part == b"\r\n\r\n").unwrap();
+        let body = zstd::stream::decode_all(&raw[separator + 4..]).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["instructions"],
+            "compress after cancellation"
+        );
+    });
 }
 
 #[tokio::test]

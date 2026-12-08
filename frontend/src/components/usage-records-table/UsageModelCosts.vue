@@ -44,8 +44,8 @@ function amountDisplay(amount: string) {
       <slot name="actions" />
     </template>
     <template #body>
-      <div v-if="result?.items.length" class="max-h-80 min-w-0">
-        <ZTable :columns="columns" :data="result.items" :row-key="row => row.model ?? ''" size="small">
+      <div v-if="result?.items.length" class="flex max-h-80 min-h-0 min-w-0 overflow-hidden">
+        <ZTable class="min-w-0 flex-1" :columns="columns" :data="result.items" :row-key="row => row.model ?? ''" size="small">
           <template #model="{ row }">
             {{ row.model ?? t('common.values.unknown') }}
           </template>

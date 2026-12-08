@@ -35,24 +35,25 @@ const fixedValue = computed({
 const localError = shallowRef('')
 const preview = usePrivacyPreview()
 const { loading, result } = preview
+const previewAction = shallowRef<'test' | 'apply'>('test')
 const processed = computed(() => result.value
   ? JSON.stringify({ body: result.value.body, headers: result.value.headers, turnMetadata: result.value.turnMetadata }, null, 2)
   : '')
 const outcome = computed(() => result.value?.outcomes[0])
 
-watch(open, (value) => {
-  preview.invalidate()
+function initializeEditor() {
+  selectedIndex.value = 0
+  draft.value = cloneDeep(props.rule ?? newRule())
+  fixedValues.value = draft.value.steps.map(step => JSON.stringify(step.value))
+  sample.value = JSON.stringify(exampleRequest(), null, 2)
+}
+
+function clearPreview() {
+  sample.value = ''
   localError.value = ''
-  if (value) {
-    selectedIndex.value = 0
-    draft.value = cloneDeep(props.rule ?? newRule())
-    fixedValues.value = draft.value.steps.map(step => JSON.stringify(step.value))
-    sample.value = JSON.stringify(exampleRequest(), null, 2)
-  }
-  else {
-    sample.value = ''
-  }
-})
+  preview.invalidate()
+}
+
 watch([draft, sample, fixedValues], () => {
   preview.invalidate()
   localError.value = ''
@@ -100,6 +101,9 @@ function preparedRule() {
   return rule
 }
 async function test() {
+  if (props.disabled || loading.value || !open.value)
+    return
+  previewAction.value = 'test'
   try {
     const rule = preparedRule()
     const value: PrivacySample = JSON.parse(sample.value)
@@ -118,8 +122,9 @@ async function test() {
   }
 }
 async function apply() {
-  if (props.disabled)
+  if (props.disabled || loading.value || !open.value)
     return
+  previewAction.value = 'apply'
   try {
     const rule = preparedRule()
     const validated = await preview.run({
@@ -141,7 +146,15 @@ async function apply() {
 </script>
 
 <template>
-  <ZDialog v-model="open" :title="isNew ? t('settings.privacy.addRule') : t('settings.privacy.rules.editRule')" :description="t('settings.privacy.rules.description')" width="64rem">
+  <ZDialog
+    v-model="open"
+    :title="isNew ? t('settings.privacy.addRule') : t('settings.privacy.rules.editRule')"
+    :description="t('settings.privacy.rules.description')"
+    width="64rem"
+    @open="initializeEditor"
+    @close="preview.cancel"
+    @closed="clearPreview"
+  >
     <div class="grid gap-4">
       <ZFormItem :label="t('settings.privacy.rules.ruleName')" required>
         <ZInput v-model="draft.name" :placeholder="t('settings.privacy.rules.namePlaceholder')" :aria-label="t('settings.privacy.rules.ruleName')" maxlength="64" />
@@ -160,7 +173,7 @@ async function apply() {
               </h3>
               <div class="flex items-center gap-2">
                 <span v-if="outcome" class="text-z-xs text-z-text-quaternary">{{ outcome.status === 'skipped' ? t('settings.privacy.rules.ruleSkipped') : t('settings.privacy.rules.matches', { matches: outcome.matches }) }}</span>
-                <ZButton size="small" variant="text" :loading="loading" :aria-label="t('settings.privacy.rules.testThisRule')" @click="test">
+                <ZButton size="small" variant="text" :loading="loading && previewAction === 'test'" :disabled="disabled || loading" :aria-label="t('settings.privacy.rules.testThisRule')" @click="test">
                   <template #icon>
                     <Play class="size-3.5" />
                   </template>{{ t('settings.privacy.rules.test') }}
@@ -187,7 +200,7 @@ async function apply() {
       <ZButton @click="open = false">
         {{ t('common.actions.cancel') }}
       </ZButton>
-      <ZButton type="primary" :loading="loading" :disabled="disabled" @click="apply">
+      <ZButton type="primary" :loading="loading && previewAction === 'apply'" :disabled="disabled || loading" @click="apply">
         {{ t('settings.privacy.rules.applyToDraft') }}
       </ZButton>
     </template>

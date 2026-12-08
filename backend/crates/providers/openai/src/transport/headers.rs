@@ -1,7 +1,8 @@
 //! 各官方调用链的请求头契约；版本与平台信息统一来自运行时画像快照
 
 use gateway_protocol::openai::{
-    X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER, X_OPENAI_MEMGEN_REQUEST_HEADER,
+    CodexGuardianRole, X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER,
+    X_OPENAI_MEMGEN_REQUEST_HEADER,
 };
 use reqwest::header::{
     ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT,
@@ -34,7 +35,7 @@ pub(super) fn is_managed_identity_header(name: &str) -> bool {
             | "originator"
             | "user-agent"
             | "version"
-            // 地域和账号路由统一按部署配置生成
+            // 地域和账号路由统一按运行设置生成
             | "x-openai-internal-codex-residency"
             | "x-openai-account-routing-override"
             | "x-oai-attestation"
@@ -59,7 +60,7 @@ pub fn build_codex_model_headers(
     Ok(headers)
 }
 
-/// Core 默认客户端身份，用于模型接口及 OAuth refresh；raw token exchange 不使用
+/// 客户端身份头供模型接口和服务端认证请求共用，不携带账号凭据
 pub fn build_codex_profile_headers(profile: &CodexWireProfile) -> CodexClientResult<HeaderMap> {
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -229,10 +230,16 @@ impl CodexBackendClient {
         if let Some(subagent) = openai_subagent_from_metadata(request.client_metadata()) {
             insert_optional_protocol_header(&mut headers, "x-openai-subagent", Some(&subagent));
         }
-        let guardian = (self.protocol == OpenAiUpstreamProtocol::Codex)
-            .then(|| request.oauth_guardian_role(&self.middleware_headers))
-            .flatten();
-        if let Some(role) = guardian {
+        let guardian = request.effective_guardian_role(&self.middleware_headers);
+        if !guardian.is_some_and(CodexGuardianRole::uses_sampler_transport)
+            && !context.authorization.is_empty()
+            && let Some(id) = context.installation_id.filter(|id| !id.is_empty())
+            && let Ok(mut value) = HeaderValue::from_str(id)
+        {
+            value.set_sensitive(true);
+            headers.insert("x-codex-installation-id", value);
+        }
+        if let Some(role) = guardian.filter(|_| self.protocol == OpenAiUpstreamProtocol::Codex) {
             insert_optional_protocol_header(&mut headers, "x-codex-guardian", role.header());
         } else {
             let routing_hint = match request.service_tier() {
@@ -283,7 +290,6 @@ pub(super) fn append_passthrough_headers(headers: &mut HeaderMap, passthrough: &
                     | "content-type"
                     | "content-encoding"
                     | "x-codex-routing-hint"
-                    | "x-codex-turn-id"
                     | X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER
             )
         {
@@ -356,6 +362,7 @@ fn websocket_header_order(name: &str) -> usize {
         "x-codex-routing-hint",
         "openai-beta",
         "x-responsesapi-include-timing-metrics",
+        "x-codex-installation-id",
         "originator",
         "user-agent",
         "authorization",

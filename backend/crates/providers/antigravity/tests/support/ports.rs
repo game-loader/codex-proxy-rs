@@ -33,8 +33,10 @@ impl ProviderLeasePort for MemoryPorts {
                             AccountRuntimeSignals {
                                 in_flight: self.accounts[id].active_leases.load(Ordering::SeqCst)
                                     as u32,
+                                recent_requests: 0,
                                 last_started_at: None,
                                 quota_reset_at: None,
+                                daily_used_percent: None,
                                 quota_reset_windows: None,
                                 quota_remaining_rank: None,
                                 cooldown: None,
@@ -96,23 +98,6 @@ impl ProviderCatalogCachePort for MemoryPorts {
     }
 }
 
-impl ProviderArtifactProfileCachePort for MemoryPorts {
-    fn replace_if_newer(
-        &self,
-        _profile: ProviderArtifactProfile,
-        _ttl: Duration,
-    ) -> BoxFuture<'_, Result<bool, ProviderStoreError>> {
-        unreachable!("unused fixture port: ProviderArtifactProfileCachePort::replace_if_newer")
-    }
-    fn read<'a>(
-        &'a self,
-        _provider_kind: &'a ProviderKind,
-        _artifact_key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<ProviderArtifactProfile>, ProviderStoreError>> {
-        unreachable!("unused fixture port: ProviderArtifactProfileCachePort::read")
-    }
-}
-
 impl ProviderCredentialStatePort for MemoryPorts {
     fn replace(
         &self,
@@ -137,17 +122,32 @@ impl ProviderCredentialStatePort for MemoryPorts {
         _account_id: &'a ProviderAccountId,
         _window: Duration,
     ) -> BoxFuture<'a, Result<u32, ProviderStoreError>> {
-        unreachable!("unused fixture port: ProviderCredentialStatePort::record_refresh_backoff")
+        Box::pin(async { Ok(1) })
     }
     fn clear_refresh_backoff<'a>(
         &'a self,
         _account_id: &'a ProviderAccountId,
     ) -> BoxFuture<'a, Result<(), ProviderStoreError>> {
-        unreachable!("unused fixture port: ProviderCredentialStatePort::clear_refresh_backoff")
+        Box::pin(async { Ok(()) })
     }
 }
 
 impl ProviderRuntimePolicyPort for MemoryPorts {
+    fn load_provider_settings<'a>(
+        &'a self,
+        _: &'a gateway_core::routing::ProviderKind,
+    ) -> BoxFuture<'a, Result<Option<gateway_core::account::OpaqueProviderData>, ProviderStoreError>>
+    {
+        Box::pin(async {
+            Ok(Some(
+                serde_json::from_value(serde_json::json!({
+                    "backgroundRefresh": self.background_refresh.load(Ordering::SeqCst)
+                }))
+                .unwrap(),
+            ))
+        })
+    }
+
     fn load_request_profile<'a>(
         &'a self,
         provider: &'a ProviderKind,
@@ -522,9 +522,11 @@ impl ProviderAccountStore for MemoryPorts {
     }
     async fn list_refresh_candidates(
         &self,
-        _query: ProviderRefreshQuery,
+        query: ProviderRefreshQuery,
     ) -> Result<Vec<LoadedCredential>, StoreError> {
-        unreachable!("unused fixture port: ProviderAccountStore::list_refresh_candidates")
+        let loaded = self.primary().loaded.lock().unwrap();
+        assert_eq!(query.provider(), loaded.account.provider());
+        Ok(vec![loaded.clone()])
     }
     async fn load_credential(
         &self,
@@ -547,9 +549,51 @@ impl ProviderAccountStore for MemoryPorts {
     }
     async fn compare_and_swap_credential(
         &self,
-        _update: CredentialCasUpdate,
+        update: CredentialCasUpdate,
     ) -> Result<CredentialCasOutcome, StoreError> {
-        unreachable!("unused fixture port: ProviderAccountStore::compare_and_swap_credential")
+        let update = update.into_parts();
+        let entry = &self.accounts[&update.account_id];
+        let mut loaded = entry.loaded.lock().unwrap();
+        if loaded.account.revision() != update.expected_revision {
+            return Ok(CredentialCasOutcome::Conflict);
+        }
+        let revision = CredentialRevision::new(update.expected_revision.get() + 1).unwrap();
+        let previous = &loaded.account;
+        if let Some(etag) = update.preserve_catalog_etag.as_deref()
+            && let Some((observation, _)) = entry.catalog.lock().unwrap().as_mut()
+            && observation.revision == previous.revision()
+            && observation.etag.as_deref() == Some(etag)
+            && observation.plan.as_deref() == previous.plan_type()
+        {
+            observation.revision = revision;
+        }
+        let (state, reason, message) = update.account_state.map_or_else(
+            || {
+                (
+                    previous.credential_state(),
+                    previous.last_error_reason(),
+                    previous.last_error_message().map(str::to_owned),
+                )
+            },
+            |state| (state.credential_state, state.error_reason, state.message),
+        );
+        loaded.account = ProviderAccount::new(
+            previous.id().clone(),
+            previous.provider().clone(),
+            previous.name().into(),
+            previous.upstream_user_id().map(str::to_owned),
+            previous.authentication_kind().into(),
+            revision,
+            if update.preserve_access_token_expiry {
+                previous.access_token_expires_at()
+            } else {
+                update.access_token_expires_at
+            },
+        )
+        .with_account_facts(previous.enabled(), state, previous.quota(), reason, message)
+        .with_refresh_schedule(update.has_refresh_token, update.next_refresh_at);
+        loaded.credential = update.credential;
+        Ok(CredentialCasOutcome::Updated(revision))
     }
     async fn get_quotas(
         &self,
@@ -570,6 +614,10 @@ impl ProviderAccountStore for MemoryPorts {
         let mut current = account.loaded.lock().unwrap();
         let mut quota = account.quota.lock().unwrap();
         if current.account.revision() != observation.expected_revision
+            || observation.merge_base.is_some_and(|base| {
+                base.observed_at != quota.as_ref().map(|q| q.observed_at)
+                    || base.observed_at == Some(observation.observed_at)
+            })
             || quota
                 .as_ref()
                 .is_some_and(|q| q.observed_at > observation.observed_at)
@@ -594,6 +642,22 @@ impl ProviderAccountStore for MemoryPorts {
         *quota = Some(observation);
         Ok(QuotaWriteOutcome::Updated)
     }
+    async fn accounts_used_since_quota(
+        &self,
+        snapshots: &[QuotaObservationVersion],
+    ) -> Result<Vec<ProviderAccountId>, StoreError> {
+        Ok(snapshots
+            .iter()
+            .filter(|s| {
+                self.accounts[&s.account_id]
+                    .last_generation
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|at| at > s.observed_at)
+            })
+            .map(|s| s.account_id.clone())
+            .collect())
+    }
     async fn touch_quota_observation(
         &self,
         _touch: QuotaObservationTouch,
@@ -606,8 +670,19 @@ impl ProviderAccountStore for MemoryPorts {
     ) -> Result<QuotaWriteOutcome, StoreError> {
         unreachable!("unused fixture port: ProviderAccountStore::apply_quota_access")
     }
-    async fn apply_state_change(&self, _change: AccountStateChange) -> Result<(), StoreError> {
-        unreachable!("unused fixture port: ProviderAccountStore::apply_state_change")
+    async fn apply_state_change(&self, change: AccountStateChange) -> Result<(), StoreError> {
+        let entry = &self.accounts[&change.account_id];
+        let mut loaded = entry.loaded.lock().unwrap();
+        if loaded.account.revision() == change.expected_revision {
+            loaded.account = loaded.account.clone().with_account_facts(
+                loaded.account.enabled(),
+                change.credential_state,
+                loaded.account.quota(),
+                change.error_reason,
+                change.message,
+            );
+        }
+        Ok(())
     }
     async fn update_account(&self, _update: ProviderAccountUpdate) -> Result<(), StoreError> {
         unreachable!("unused fixture port: ProviderAccountStore::update_account")

@@ -24,6 +24,27 @@ use tower::ServiceExt as _;
 
 use super::{AdminTestFixture, AdminTestState, unavailable_system};
 
+#[tokio::test]
+async fn version_should_expose_runtime_identity_and_restart_capability() {
+    let fixture = crate::support::key_fixture().await;
+    fixture.auth.insert_session("valid-session");
+    let response = app(fixture.state())
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/system/version")
+                .header(header::COOKIE, "cpr_session=valid-session")
+                .header("x-request-id", "req_system_version")
+                .body(Body::empty())
+                .expect("version request"),
+        )
+        .await
+        .expect("version response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = crate::support::response_json(response).await;
+    assert_eq!(body["data"]["instanceId"], "test-instance");
+    assert_eq!(body["data"]["restartSupported"], true);
+}
+
 #[test]
 fn update_detail_query_should_default_to_no_refresh_and_reject_unknown_fields() {
     let query: UpdateDetailQuery = serde_json::from_str("{}").expect("empty query object");
@@ -216,7 +237,7 @@ impl SystemOperations for ProgressSystem {
                 available_channels: vec![SystemUpdateChannel::Stable, SystemUpdateChannel::Beta],
             },
             current_version: "0.1.0".into(),
-            latest_version: "0.2.0".into(),
+            latest_version: Some("0.2.0".into()),
             has_update: true,
             deployment_mode: "docker".into(),
             build_type: "release".into(),

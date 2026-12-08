@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
 };
+pub type ProviderSettings = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
 pub type ProviderRequestProfiles = BTreeMap<String, serde_json::Map<String, serde_json::Value>>;
 pub type ProviderRequestProfileUpdates =
     BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>>;
@@ -59,6 +60,58 @@ pub enum AccountErrorOperator {
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PromptRewriteRule {
+    pub name: String,
+    #[serde(default)]
+    pub providers: BTreeSet<String>,
+    pub match_mode: PromptMatchMode,
+    pub pattern: String,
+    pub replacement: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptMatchMode {
+    Prefix,
+    Regex,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptRewritePreviewRequest {
+    pub rule: PromptRewriteRule,
+    pub text: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PromptRewritePreviewResult {
+    pub matched: bool,
+    pub output: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenAiWebSocketPoolSettings {
+    pub max_age_ms: u64,
+    pub max_connecting: u32,
+    pub fast_path_budget_ms: u64,
+    pub idle_timeout_ms: u64,
+    pub stream_idle_timeout_ms: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenAiRequestSettings {
+    pub request_country: OpenAiRequestCountry,
+    pub oauth_guardian_review_model: bool,
+    pub residency: Option<String>,
+    pub account_routing_override: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OpenAiRequestCountry {
+    Default {},
+    Passthrough {},
+    FollowLocation {},
+    Custom { country: String },
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CodexPrivacyPolicy {
     pub enabled: bool,
     pub on_error: PrivacyFailureMode,
@@ -86,6 +139,7 @@ pub enum PrivacyAction {
     SetValue,
     RenameKey,
     RemoveField,
+    AnonymizeProject,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -136,8 +190,11 @@ pub struct PrivacyPreviewResult {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeSettings {
-    pub openai_oauth_guardian_review_model: bool,
-    pub openai_request_country: OpenAiRequestCountry,
+    /// 平台运行设置按 Provider 更新，省略的平台保留已提交值
+    #[serde(default)]
+    pub provider_settings: ProviderSettings,
+    pub openai_websocket_pool: OpenAiWebSocketPoolSettings,
+    pub openai_request_settings: OpenAiRequestSettings,
     pub codex_privacy_policy: CodexPrivacyPolicy,
     pub request_location_enabled: bool,
     pub request_location: RequestLocation,
@@ -162,6 +219,7 @@ pub struct RuntimeSettings {
     pub usage_retention_days: u32,
     pub ops_event_retention_days: u32,
     pub audit_retention_days: u32,
+    pub prompt_rewrite_rules: Vec<PromptRewriteRule>,
     pub account_error_protection: AccountErrorProtection,
     pub account_warmup_enabled: bool,
     pub account_warmup_cron: String,
@@ -178,8 +236,11 @@ pub struct RuntimeSettings {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceRuntimeSettings {
-    pub openai_oauth_guardian_review_model: bool,
-    pub openai_request_country: OpenAiRequestCountry,
+    /// 平台运行设置按 Provider 更新，省略的平台保留已提交值
+    #[serde(default)]
+    pub provider_settings: ProviderSettings,
+    pub openai_websocket_pool: OpenAiWebSocketPoolSettings,
+    pub openai_request_settings: OpenAiRequestSettings,
     pub codex_privacy_policy: CodexPrivacyPolicy,
     pub request_location_enabled: bool,
     pub request_location: RequestLocation,
@@ -204,6 +265,7 @@ pub struct ReplaceRuntimeSettings {
     pub usage_retention_days: u32,
     pub ops_event_retention_days: u32,
     pub audit_retention_days: u32,
+    pub prompt_rewrite_rules: Vec<PromptRewriteRule>,
     pub account_error_protection: AccountErrorProtection,
     pub account_warmup_enabled: bool,
     pub account_warmup_cron: String,
@@ -250,14 +312,6 @@ pub struct RequestLocation {
     pub region: String,
     pub city: String,
     pub timezone: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
-pub enum OpenAiRequestCountry {
-    Default {},
-    Passthrough {},
-    FollowLocation {},
-    Custom { country: String },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -331,6 +385,12 @@ impl Operation for Load {
     type Input = ();
     type Output = RuntimeSettings;
 }
+pub struct PreviewPromptRewrite;
+impl Operation for PreviewPromptRewrite {
+    const NAME: &'static str = "settings.preview_prompt_rewrite";
+    type Input = PromptRewritePreviewRequest;
+    type Output = PromptRewritePreviewResult;
+}
 pub struct PreviewPrivacyPolicy;
 impl Operation for PreviewPrivacyPolicy {
     const NAME: &'static str = "settings.preview_privacy_policy";
@@ -400,8 +460,9 @@ impl Operation for PreviewClientProfile {
 impl From<RuntimeSettings> for ReplaceRuntimeSettings {
     fn from(settings: RuntimeSettings) -> Self {
         Self {
-            openai_oauth_guardian_review_model: settings.openai_oauth_guardian_review_model,
-            openai_request_country: settings.openai_request_country,
+            provider_settings: settings.provider_settings,
+            openai_websocket_pool: settings.openai_websocket_pool,
+            openai_request_settings: settings.openai_request_settings,
             codex_privacy_policy: settings.codex_privacy_policy,
             request_location_enabled: settings.request_location_enabled,
             request_location: settings.request_location,
@@ -426,6 +487,7 @@ impl From<RuntimeSettings> for ReplaceRuntimeSettings {
             usage_retention_days: settings.usage_retention_days,
             ops_event_retention_days: settings.ops_event_retention_days,
             audit_retention_days: settings.audit_retention_days,
+            prompt_rewrite_rules: settings.prompt_rewrite_rules,
             account_error_protection: settings.account_error_protection,
             account_warmup_enabled: settings.account_warmup_enabled,
             account_warmup_cron: settings.account_warmup_cron,

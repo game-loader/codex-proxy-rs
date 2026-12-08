@@ -224,8 +224,6 @@ impl Manifest {
             .iter()
             .any(|text| !valid_text(text))
             || self.author.as_ref().is_some_and(|text| !valid_text(text))
-            || !valid_package_path(&self.main)
-            || self.main == "plugin.json"
             || self.contributes.len() > 64
             || self.resources.len() > 128
             || self.secret_fields.len() > 64
@@ -233,6 +231,7 @@ impl Manifest {
         {
             return Err(ManifestError::Invalid);
         }
+        validate_file_paths(std::iter::once(&self.main).chain(self.resources.keys()))?;
         self.validate_contributions(&plugin_id)?;
         self.validate_resources()?;
         self.validate_icon()?;
@@ -297,6 +296,11 @@ impl Manifest {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
                 || !contribution_ids.insert(&declaration.id)
+                || declaration.omit_body_at.iter().any(|stage| {
+                    !matches!(stage, Stage::Request | Stage::Attempt) || !stages.contains(stage)
+                })
+                || (!declaration.websocket_error_codes.is_empty()
+                    && !stages.contains(&Stage::WebSocket))
                 || stages.len() != declaration.stages.len()
                 || input_formats.len() != declaration.input_formats.len()
                 || output_formats.len() != declaration.output_formats.len()
@@ -328,10 +332,8 @@ impl Manifest {
     }
 
     fn validate_resources(&self) -> Result<(), ManifestError> {
-        for (path, content_type) in &self.resources {
-            if !valid_package_path(path)
-                || path == "plugin.json"
-                || content_type.is_empty()
+        for content_type in self.resources.values() {
+            if content_type.is_empty()
                 || content_type.len() > 128
                 || !content_type.is_ascii()
                 || content_type.chars().any(char::is_control)
@@ -424,27 +426,12 @@ impl Manifest {
         {
             return Err(ManifestError::Invalid);
         }
-        for (path, digest) in &package.files {
-            if !valid_package_path(path)
-                || path == "plugin.json"
-                || digest.len() != 64
+        validate_file_paths(package.files.keys())?;
+        for digest in package.files.values() {
+            if digest.len() != 64
                 || !digest
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            {
-                return Err(ManifestError::Invalid);
-            }
-            // 文件不能同时充当父目录，避免跨平台路径覆盖与解压顺序歧义
-            if path
-                .split('/')
-                .scan(String::new(), |parent, part| {
-                    if !parent.is_empty() {
-                        parent.push('/');
-                    }
-                    parent.push_str(part);
-                    Some(parent.clone())
-                })
-                .any(|parent| parent != *path && package.files.contains_key(&parent))
             {
                 return Err(ManifestError::Invalid);
             }
@@ -577,6 +564,25 @@ fn platform_component(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+// 归档在大小写不敏感的文件系统上也须能展开，每条路径及其父目录均不能占用另一个文件
+fn validate_file_paths<'a>(paths: impl Iterator<Item = &'a String>) -> Result<(), ManifestError> {
+    let mut files = BTreeSet::from(["plugin.json".to_owned()]);
+    for path in paths {
+        if !valid_package_path(path) || !files.insert(path.to_ascii_lowercase()) {
+            return Err(ManifestError::Invalid);
+        }
+    }
+    for path in &files {
+        if path
+            .match_indices('/')
+            .any(|(end, _)| files.contains(&path[..end]))
+        {
+            return Err(ManifestError::Invalid);
+        }
+    }
+    Ok(())
 }
 
 /// 逐个检查原始路径段，不能让操作系统先规范化掉 `.`、空段或反斜线

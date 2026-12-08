@@ -2,6 +2,7 @@
 import { ZButton, ZIconButton, ZPageHeader, ZScrollbar } from '@codex-proxy/ui'
 import { ArrowLeft, Moon, Sun, Terminal } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
+import { resolveServiceRootUrl } from '@/components/api-key-config-modal/client'
 import ApiKeyConfigModal from '@/components/api-key-config-modal/index.vue'
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
 import UsageGuide from '@/components/usage-guide/index.vue'
@@ -11,7 +12,8 @@ import { useKeyConfig } from '@/views/key-usage/composables/useKeyConfig'
 const { t } = useI18n({ useScope: 'global' })
 
 const theme = useThemeStore()
-const { showConfig, configKey, configuring, apiBaseUrl, openConfig, copyConfig } = useKeyConfig()
+const apiBaseUrl = `${resolveServiceRootUrl()}/v1`
+const { showConfig, configKey, configuring, openConfig, copyConfig } = useKeyConfig()
 </script>
 
 <template>
@@ -43,7 +45,7 @@ const { showConfig, configKey, configuring, apiBaseUrl, openConfig, copyConfig }
         </UsageGuide>
       </div>
     </ZScrollbar>
-    <ApiKeyConfigModal v-model="showConfig" :title="t('usage.header.keyConfiguration')" :api-key="configKey" :api-base-url="apiBaseUrl" @copy="copyConfig" @after-leave="configKey = null" />
+    <ApiKeyConfigModal v-model="showConfig" :title="t('usage.header.keyConfiguration')" :api-key="configKey" @copy="copyConfig" @closed="configKey = null" />
   </main>
 </template>
 

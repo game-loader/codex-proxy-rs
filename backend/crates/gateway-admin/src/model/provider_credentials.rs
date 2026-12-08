@@ -1,6 +1,6 @@
 //! Provider 管理能力交换的中立 Command 与 Result
 
-use std::{fmt, pin::Pin};
+use std::{collections::BTreeSet, fmt, pin::Pin};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -78,6 +78,8 @@ impl fmt::Debug for ImportCredentials {
 /// 批量导入提交结果
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialImportResult {
+    /// 本次事务首次创建的账号，同身份重新导入沿用已有账号
+    pub created_ids: std::collections::BTreeSet<ProviderAccountId>,
     pub config_revision: Revision,
     pub credential_ids: Vec<ProviderAccountId>,
 }
@@ -100,6 +102,8 @@ impl fmt::Debug for PrepareCredentialImport {
 /// Provider 已验证、可由 Store 原子创建的一份 credential
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedCredentialCreate {
+    /// 同身份重复导入时，允许沿用与此标识匹配的本地目录
+    pub preserve_catalog_etag: Option<String>,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub outbound_proxy: Option<gateway_core::account::OutboundProxy>,
     pub account_id: ProviderAccountId,
@@ -540,10 +544,18 @@ impl fmt::Debug for AuthorizationReceiptKey {
     }
 }
 
+/// 凭据事务对账号的实际影响，同身份授权可以更新既有账号
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialChange {
+    Created,
+    Updated,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizationCommitResult {
     pub result: CredentialMutationResult,
-    pub newly_committed: bool,
+    /// 重放已提交回执时没有新的账号变更
+    pub change: Option<CredentialChange>,
 }
 
 /// OAuth 准备结果拆解后的 Store 命令与两个结算 guard
@@ -698,7 +710,9 @@ pub struct PreparedCredentialRotationFacts {
     pub plan_type: Option<String>,
     /// Token 刷新保留提交时的资料，不以准备阶段的副本覆盖新套餐
     pub preserve_profile: bool,
-    /// 连接配置变更保留当前凭据健康状态与错误事实
+    /// 已核实同一身份续期时，允许把匹配此标识的目录续接至新凭据版本
+    pub preserve_catalog_etag: Option<String>,
+    /// 凭据或连接配置更新保留提交时的健康状态与错误事实
     pub preserve_credential_state: bool,
     pub preserve_access_token_expiry: bool,
     pub provider_material: ProviderDocument,
@@ -722,7 +736,7 @@ impl PreparedCredentialRotation {
         Self { facts, guard }
     }
 
-    /// 仅修改连接配置时，不把配置更新视为凭据恢复成功
+    /// 更新本身不能证明账号已恢复时，保留提交时的状态
     #[must_use]
     pub fn preserving_credential_state(mut self) -> Self {
         self.facts.preserve_credential_state = true;
@@ -774,11 +788,13 @@ impl fmt::Debug for RotateCredential {
 }
 
 /// 通用账号用量能否可靠归属到一个 Provider quota 窗口
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuotaLocalUsageAttribution {
     /// 窗口覆盖账号的全部请求，可按账号与时间范围聚合
     AccountWide,
-    /// 窗口需要 Provider / 模型级归属，通用账号聚合不可用
+    /// Provider 已确认该窗口覆盖的上游模型 ID
+    Models(BTreeSet<String>),
+    /// 缺少可用于归属本地用量的事实
     Unavailable,
 }
 
@@ -828,12 +844,46 @@ impl ProviderQuotaWindow {
     }
 }
 
-/// 账号用量统计周期，完整周/月额度优先，缺少可归属窗口时使用本地滚动日统计
+/// 账号用量统计周期，区分上游额度周期与独立的本地统计范围
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AccountUsagePeriod {
     Weekly,
     Monthly,
     Daily,
+    RecentWeek,
+}
+
+/// 缺少可归属整号的额度窗口时，Provider 选择的本地用量范围
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AccountUsageLookback {
+    #[default]
+    RollingDay,
+    RecentWeek,
+}
+
+impl AccountUsageLookback {
+    pub(crate) fn range(
+        self,
+        now: DateTime<Utc>,
+        timezone: gateway_core::time::DeploymentTimeZone,
+    ) -> Result<super::observability::TimeRange, super::AdminModelError> {
+        use super::observability::{CalendarPeriod, TimeRange};
+
+        match self {
+            Self::RollingDay => Ok(TimeRange {
+                start: now - chrono::Duration::hours(24),
+                end: now,
+            }),
+            Self::RecentWeek => TimeRange::calendar_at(CalendarPeriod::SevenDays, now, timezone),
+        }
+    }
+
+    pub(crate) fn period(self) -> AccountUsagePeriod {
+        match self {
+            Self::RollingDay => AccountUsagePeriod::Daily,
+            Self::RecentWeek => AccountUsagePeriod::RecentWeek,
+        }
+    }
 }
 
 /// Provider 解释 quota 所需的公共请求事实
@@ -854,10 +904,14 @@ pub struct ProviderQuotaReadRequest<'a> {
 /// Provider 已解析的 quota 结果及其不透明差异字段
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ProviderQuota {
+    /// 与 Provider 选号使用同一日额度观测，仅在其有效期内提供
+    pub daily_used_percent: Option<u8>,
     pub paused_windows: Vec<String>,
     pub upstream: Option<super::upstream_info::ProviderUpstreamInfo>,
     /// 上游额度响应明确提供的套餐，可用于补全账号展示
     pub plan_type: Option<String>,
+    /// 与同一观测中的套餐配套的展示文本
+    pub plan_type_display: Option<String>,
     pub observed_at: Option<DateTime<Utc>>,
     pub refresh_token_expires_at: Option<DateTime<Utc>>,
     pub windows: Vec<ProviderQuotaWindow>,
@@ -1014,14 +1068,23 @@ pub struct ProviderResetCreditResult {
     pub credit: Option<ProviderResetCredit>,
 }
 
-impl ProviderQuota {
-    /// 保留账号已有的套餐子类型，仅在缺失时使用上游额度快照补全
-    pub(crate) fn fill_missing_plan_type(&self, account_plan_type: &mut Option<String>) {
-        if explicit_plan_type(account_plan_type.as_deref()).is_none() {
-            *account_plan_type = explicit_plan_type(self.plan_type.as_deref()).map(str::to_owned);
-        }
+/// 用额度观测补齐缺失的套餐 ID，只采用与账号套餐相符的描述
+pub fn resolve_observed_plan<'a>(
+    account_plan_type: &mut Option<String>,
+    observed_type: Option<&str>,
+    observed_display: Option<&'a str>,
+) -> Option<&'a str> {
+    let observed_type = explicit_plan_type(observed_type);
+    if explicit_plan_type(account_plan_type.as_deref()).is_none() {
+        *account_plan_type = observed_type.map(str::to_owned);
     }
+    observed_display.filter(|_| {
+        observed_type
+            .is_none_or(|id| Some(id.trim()) == account_plan_type.as_deref().map(str::trim))
+    })
+}
 
+impl ProviderQuota {
     /// 选择账号用量统计窗口，同时返回展示所需的周期事实
     ///
     /// 周/月额度使用边界完整、可归属到整个账号的窗口
@@ -1152,7 +1215,7 @@ impl ProviderQuota {
 fn quota_usage_priority(window: &ProviderQuotaWindow) -> (u8, u8) {
     let attribution = match window.local_usage_attribution {
         QuotaLocalUsageAttribution::AccountWide => 0,
-        QuotaLocalUsageAttribution::Unavailable => 1,
+        QuotaLocalUsageAttribution::Models(_) | QuotaLocalUsageAttribution::Unavailable => 1,
     };
     let duration = match window.group.as_str() {
         "shortTerm" if window.window_seconds.is_some_and(is_week_window) => 1,
@@ -1251,6 +1314,13 @@ pub struct ProviderExport {
     pub document: ProviderDocument,
 }
 
+/// 判断账号能否导出凭据所需的公开事实
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialExportScope {
+    pub provider_kind: ProviderKind,
+    pub authentication_kind: String,
+}
+
 /// Store 为 Provider 导出序列化准备的最小输入；material 对公共层保持不透明
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderExportCredentialInput {
@@ -1272,6 +1342,9 @@ impl fmt::Debug for ProviderExport {
 /// 统一账号目录的一行完整结果
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountDirectoryItem {
+    pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
+    pub model_cooldowns: Vec<gateway_core::provider_ports::ProviderScopedCooldown>,
+    pub platform_icon: Option<String>,
     pub protection_rules: Vec<gateway_core::account::AccountProtectionMatch>,
     pub account: AccountRecord,
     pub capacity: super::accounts::AccountCapacity,

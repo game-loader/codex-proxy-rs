@@ -96,10 +96,10 @@ fn response_create_should_default_to_the_websocket_streaming_contract() {
     .expect("decode response.create");
 
     assert!(decoded.metadata().stream());
-    assert!(!decoded.metadata().store());
     let Operation::Generate(request) = decoded.operation() else {
         panic!("Responses must map to Generate");
     };
+    assert_eq!(request.protocol_payload().body()["store"], false);
     assert!(request.protocol_payload().body().get("stream").is_none());
 }
 
@@ -313,6 +313,7 @@ fn response_create_should_reject_non_boolean_stream_without_disclosing_body_valu
 
 #[derive(Default)]
 struct AtomicFailureTrace {
+    prepared_request_id: Mutex<Option<String>>,
     starts: AtomicUsize,
     next_calls: AtomicUsize,
     committed: AtomicBool,
@@ -414,8 +415,9 @@ struct AtomicFailureExecution {
 impl ExecutionService for AtomicFailureExecution {
     fn middleware_plan(
         &self,
-        _: &gateway_core::engine::execution::PreparedRootExecution,
+        prepared: &gateway_core::engine::execution::PreparedRootExecution,
     ) -> Option<gateway_core::engine::middleware::FrozenMiddlewarePlan> {
+        *self.trace.prepared_request_id.lock().unwrap() = Some(prepared.request_id().to_string());
         self.trace.middleware.clone()
     }
 

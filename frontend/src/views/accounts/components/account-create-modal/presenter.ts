@@ -29,7 +29,7 @@ export function resolveAccountCreatePresentation(input: {
   else if (form.mode === 'api_key') {
     description = id === 'newapi'
       ? t('accounts.onboarding.relayApiKeyDescription')
-      : t('accounts.onboarding.apiKeyDescription')
+      : t('accounts.onboarding.apiKeyDescription', { label })
   }
   else if (form.mode === 'access_token') {
     description = t('accounts.onboarding.pasteAccessTokenLineByLineIf')

@@ -67,6 +67,9 @@ pub(super) fn account_view(
     time: crate::time::TimePresenter,
 ) -> AccountView {
     let AccountDirectoryItem {
+        schedule_duty,
+        model_cooldowns,
+        platform_icon,
         account,
         capacity,
         capabilities,
@@ -110,7 +113,20 @@ pub(super) fn account_view(
         .map(|value| super::upstream_info::view(value, now, time));
     let (mut quota, refresh_token_expires_at) = account_quota_view(quota, cooldown, now, time);
     quota.protection_rules = protection_rules;
+    quota.model_rate_limits = model_cooldowns
+        .into_iter()
+        .map(|cooldown| {
+            let until: DateTime<Utc> = cooldown.until().into();
+            AccountModelRateLimitView {
+                model: cooldown.scope().value().to_owned(),
+                until: time.rfc3339(&until),
+                until_display: time.datetime(&until),
+            }
+        })
+        .collect();
     AccountView {
+        schedule_duty,
+        platform_icon,
         quota_settings: account.quota_settings,
         auto_use_quota_credits: account.auto_use_quota_credits,
         upstream,
@@ -191,6 +207,7 @@ fn quota_forecast_view(
             AccountUsagePeriod::Weekly => "weekly",
             AccountUsagePeriod::Monthly => "monthly",
             AccountUsagePeriod::Daily => "daily",
+            AccountUsagePeriod::RecentWeek => "recent_week",
         },
         target_days: forecast.target_seconds as f64 / 86_400.0,
         extrapolated: forecast.extrapolated,
@@ -268,6 +285,7 @@ pub(super) fn account_quota_view(
     let recovery_probe_required = cooldown.is_some_and(|value| value.kind.requires_probe());
     (
         AccountQuotaView {
+            model_rate_limits: Vec::new(),
             paused_windows: quota.paused_windows,
             refreshed_at: quota.observed_at.map(|value| time.rfc3339(&value)),
             refreshed_at_relative: quota
@@ -341,6 +359,7 @@ pub(crate) fn quota_window_view(
         local_usage: local_usage
             .as_ref()
             .map(|value| quota_local_usage(value, time)),
+        reset_at: reset_at.map(|value| time.rfc3339(&value)),
         reset_at_display: reset_at.map_or_else(|| "—".to_owned(), |value| time.datetime(&value)),
     }
 }
@@ -374,8 +393,18 @@ pub(super) fn account_usage_view(
     now: DateTime<Utc>,
     time: crate::time::TimePresenter,
 ) -> AccountUsageView {
+    let window_kind = match period {
+        Some(AccountUsagePeriod::Daily) => AccountUsageWindowKind::Daily,
+        Some(AccountUsagePeriod::RecentWeek) => AccountUsageWindowKind::RecentWeek,
+        Some(AccountUsagePeriod::Weekly) => AccountUsageWindowKind::Weekly,
+        Some(AccountUsagePeriod::Monthly) => AccountUsageWindowKind::Monthly,
+        None => AccountUsageWindowKind::Quota,
+    };
     let Some(usage) = usage else {
-        return empty_account_usage();
+        return AccountUsageView {
+            window_kind,
+            ..empty_account_usage()
+        };
     };
     let known_count = usage
         .cost_coverage
@@ -389,12 +418,7 @@ pub(super) fn account_usage_view(
         "known"
     };
     AccountUsageView {
-        window_kind: match period {
-            Some(AccountUsagePeriod::Daily) => AccountUsageWindowKind::Daily,
-            Some(AccountUsagePeriod::Weekly) => AccountUsageWindowKind::Weekly,
-            Some(AccountUsagePeriod::Monthly) => AccountUsageWindowKind::Monthly,
-            None => AccountUsageWindowKind::Quota,
-        },
+        window_kind,
         request_count: Some(usage.request_count),
         request_count_display: format_number(usage.request_count),
         input_tokens: usage.input_tokens,

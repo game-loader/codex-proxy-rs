@@ -126,7 +126,7 @@ mod query {
             "provider": "xai",
             "search": "  operator  ",
             "status": "normal",
-            "sortBy": "lastUsedAt",
+            "sortBy": "name",
             "sortDirection": "desc"
         }))
         .expect("deserialize account query");
@@ -139,10 +139,7 @@ mod query {
         ));
         assert_eq!(query.search.as_deref(), Some("operator"));
         assert_eq!(query.status, Some(AccountStatus::Normal));
-        assert_eq!(
-            query.sort.expect("sort").field,
-            AccountSortField::LastUsedAt
-        );
+        assert_eq!(query.sort.expect("sort").field, AccountSortField::Name);
         assert_eq!(
             query.sort.expect("copy sort").direction,
             SortDirection::Desc
@@ -728,6 +725,20 @@ mod actions {
     }
 
     #[test]
+    fn native_api_key_connection_accepts_address_and_key_without_transport() {
+        let request: UpdateAccountRequest = serde_json::from_value(json!({
+            "accountId":"acct_api", "enabled":true, "concurrencyLimit":null,
+            "weight":1, "groupIds":[],
+            "connection":{"baseUrl":"https://relay.example/antigravity/v1beta","apiKey":"fixture-key"}
+        })).unwrap();
+        request.validate().unwrap();
+        let connection = request.connection.unwrap();
+        assert!(connection.protocol.is_none());
+        assert!(connection.transport.is_none());
+        assert_eq!(connection.api_key.as_deref(), Some("fixture-key"));
+    }
+
+    #[test]
     fn account_connection_update_rejects_invalid_fields_and_generic_credentials() {
         let request = json!({
             "accountId": "acct_api",
@@ -854,16 +865,18 @@ mod actions {
     }
 
     #[test]
-    fn oauth_complete_rejects_unknown_fields() {
-        let flow_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7_u8; 32]);
+    fn oauth_complete_accepts_provider_issued_flow_ids_and_rejects_unknown_fields() {
+        let flow_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0xff; 32]);
         let mut payload = json!({
-            "provider": "openai",
             "flowId": flow_id,
             "callbackUrl": "http://localhost/callback?code=ok"
         });
-        let request: CompleteAccountAuthorizationRequest =
-            serde_json::from_value(payload.clone()).expect("decode OAuth completion");
-        assert!(request.validate().is_ok());
+        for provider in ["openai", "xai", "antigravity"] {
+            payload["provider"] = json!(provider);
+            let request: CompleteAccountAuthorizationRequest =
+                serde_json::from_value(payload.clone()).expect("decode OAuth completion");
+            request.validate().expect(provider);
+        }
         payload["unknownField"] = json!(true);
         assert!(serde_json::from_value::<CompleteAccountAuthorizationRequest>(payload).is_err());
     }
@@ -903,6 +916,7 @@ mod actions {
     #[test]
     fn account_import_response_should_emit_account_ids() {
         let response = AccountImportData::from_result(CredentialImportResult {
+            created_ids: Default::default(),
             config_revision: Revision::new(8).expect("revision"),
             credential_ids: vec![ProviderAccountId::new("acct_imported").expect("account ID")],
         });

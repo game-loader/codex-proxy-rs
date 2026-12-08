@@ -255,6 +255,18 @@ async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
                 last_error_message: None,
             };
             let mut item = account_page_item(facts, now, "oauth");
+            let model_until = now + Duration::seconds(8);
+            item.model_cooldowns = vec![gateway_core::provider_ports::ProviderScopedCooldown::new(
+                gateway_core::account::ProviderAccountId::new(item.account.id.clone()).unwrap(),
+                gateway_core::account::CredentialRevision::new(
+                    item.account.credential_revision.get(),
+                )
+                .unwrap(),
+                gateway_core::provider_ports::ProviderCooldownScope::upstream_model(
+                    gateway_core::routing::UpstreamModelId::new("gpt-5.4").unwrap(),
+                ),
+                model_until.into(),
+            )];
             if kind.is_error_protection() {
                 item.protection_rules = vec![gateway_core::account::AccountProtectionMatch {
                     id: "removed-rule".to_owned(),
@@ -278,6 +290,14 @@ async fn account_cooldown_returns_an_instant_and_server_formatted_recovery() {
             let body = to_bytes(response.into_body(), 32768).await.unwrap();
             let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
             let quota = &value["data"]["items"][0]["quota"];
+            assert_eq!(
+                quota["modelRateLimits"],
+                serde_json::json!([{
+                    "model": "gpt-5.4",
+                "until": zone.local(model_until).to_rfc3339(),
+                    "untilDisplay": zone.local(model_until).format("%Y-%m-%d %H:%M:%S").to_string(),
+                }])
+            );
             if kind.is_error_protection() {
                 assert_eq!(quota["rateLimitReason"], "error_protection");
                 assert_eq!(
@@ -361,9 +381,11 @@ async fn account_quota_refresh_time_uses_server_clock_and_deployment_timezone() 
             ),
         ] {
             *fixture.provider_quota.lock().unwrap() = Some(ProviderQuota {
+                daily_used_percent: None,
                 paused_windows: Vec::new(),
                 upstream: None,
                 plan_type: None,
+                plan_type_display: None,
                 observed_at,
                 refresh_token_expires_at: None,
                 windows: Vec::new(),
@@ -410,6 +432,8 @@ fn account_page_item(
     use gateway_core::account::resolve_account_status;
 
     AccountPageItem {
+        model_cooldowns: Vec::new(),
+        platform_icon: None,
         protection_rules: Vec::new(),
         account: AccountRecord {
             quota_paused: false,
@@ -465,6 +489,11 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     let now = Utc::now();
+    let reset_at = now + chrono::TimeDelta::days(6);
+    let reset_display = gateway_core::time::DeploymentTimeZone::default()
+        .local(reset_at)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
     let facts = AccountStatusFacts {
         quota_paused: false,
         enabled: true,
@@ -475,17 +504,17 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
         last_error_reason: None,
         last_error_message: None,
     };
-    for (authentication_kind, read, write) in [
-        ("api_key", Some(13), Some(7)),
-        ("api_key", None, None),
-        ("oauth", Some(13), Some(7)),
-        ("oauth", None, None),
+    for (provider_kind, authentication_kind, window_kind, read, write) in [
+        ("openai", "api_key", "general", Some(13), Some(7)),
+        ("openai", "api_key", "general", None, None),
+        ("xai", "oauth", "daily", Some(13), Some(7)),
+        ("xai", "oauth", "daily", None, None),
+        ("antigravity", "oauth", "recent_week", Some(13), Some(7)),
+        ("antigravity", "oauth", "recent_week", None, None),
     ] {
         let mut account = account_page_item(facts.clone(), now, authentication_kind);
-        if authentication_kind == "oauth" {
-            account.account.provider_kind =
-                gateway_core::routing::ProviderKind::new("xai").unwrap();
-        }
+        account.account.provider_kind =
+            gateway_core::routing::ProviderKind::new(provider_kind).unwrap();
         *fixture.account.lock().unwrap() = Some(account);
         let local_usage = AccountUsage {
             account_id: "acct_cooldown".to_owned(),
@@ -552,7 +581,7 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
                     local_usage_attribution: QuotaLocalUsageAttribution::Unavailable,
                     window_seconds: Some(604_800),
                     used_percent: Some(25.0),
-                    reset_at: Some(now + chrono::TimeDelta::days(6)),
+                    reset_at: Some(reset_at),
                     limit_reached: false,
                     local_usage: None,
                     provider_data: None,
@@ -576,14 +605,7 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(status, StatusCode::OK, "{value}");
         let usage = &value["data"]["items"][0]["usage"];
-        assert_eq!(
-            usage["windowKind"],
-            if authentication_kind == "oauth" {
-                "daily"
-            } else {
-                "general"
-            }
-        );
+        assert_eq!(usage["windowKind"], window_kind);
         assert_eq!(usage["models"][0]["successRateDisplay"], "33.3%");
         assert!((usage["models"][0]["successRate"].as_f64().unwrap() - 100.0 / 3.0).abs() < 0.001);
         assert_eq!(usage["models"][1]["successRate"], 0.0);
@@ -597,6 +619,9 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
             let window = &value["data"]["items"][0]["quota"]["windows"][0];
             assert!(window["localUsage"].is_null());
             assert_eq!(window["usedPercent"], 25.0);
+            let raw = window["resetAt"].as_str().unwrap();
+            assert_eq!(chrono::DateTime::parse_from_rfc3339(raw).unwrap(), reset_at);
+            assert_eq!(window["resetAtDisplay"], reset_display);
         }
         assert_eq!(usage["cachedInputTokens"], serde_json::json!(read));
         assert_eq!(usage["cacheWriteInputTokens"], serde_json::json!(write));
@@ -608,6 +633,26 @@ async fn account_usage_preserves_periods_cache_counts_and_missing_values() {
             usage["cacheWriteInputTokensDisplay"],
             if write.is_some() { "7" } else { "—" }
         );
+        fixture.account_usage.lock().unwrap().clear();
+        let response = admin::accounts::router::<AdminTestState>()
+            .with_state(fixture.state())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/accounts")
+                    .header("x-request-id", "req_empty_account_usage_contract")
+                    .header(header::COOKIE, "cpr_session=valid-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 32768).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let usage = &value["data"]["items"][0]["usage"];
+        assert_eq!(usage["windowKind"], window_kind);
+        assert!(usage["totalTokens"].is_null());
+        assert_eq!(usage["models"], serde_json::json!([]));
     }
 }
 
@@ -624,14 +669,22 @@ async fn connection_update_requires_admin_and_validates_before_calling_the_servi
         "connection":{"baseUrl":"https://api.example.invalid/v1", "transport":"http"}
     });
     for (authenticated, transport, oauth, expected) in [
-        (false, "http", false, StatusCode::UNAUTHORIZED),
-        (true, "invalid", false, StatusCode::BAD_REQUEST),
+        (false, Some("http"), false, StatusCode::UNAUTHORIZED),
+        (true, Some("invalid"), false, StatusCode::BAD_REQUEST),
         // 夹具没有凭据 Store，合法输入必须进入服务，不能按普通设置静默保存
-        (true, "http", false, StatusCode::SERVICE_UNAVAILABLE),
-        (true, "http", true, StatusCode::SERVICE_UNAVAILABLE),
+        (true, Some("http"), false, StatusCode::SERVICE_UNAVAILABLE),
+        (true, Some("http"), true, StatusCode::SERVICE_UNAVAILABLE),
+        (true, None, false, StatusCode::SERVICE_UNAVAILABLE),
     ] {
         let mut input = input.clone();
-        input["connection"]["transport"] = serde_json::json!(transport);
+        if let Some(transport) = transport {
+            input["connection"]["transport"] = serde_json::json!(transport);
+        } else {
+            input["connection"]
+                .as_object_mut()
+                .unwrap()
+                .remove("transport");
+        }
         if oauth {
             input["connection"]
                 .as_object_mut()
@@ -653,6 +706,67 @@ async fn connection_update_requires_admin_and_validates_before_calling_the_servi
             .unwrap();
         assert_eq!(response.status(), expected);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+}
+
+#[tokio::test]
+async fn account_icon_requires_a_known_preset_before_mutation() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    for (name, expected) in [
+        ("DeepSeek", StatusCode::SERVICE_UNAVAILABLE),
+        ("", StatusCode::SERVICE_UNAVAILABLE),
+        ("Unlisted", StatusCode::BAD_REQUEST),
+        ("https://example.invalid/logo.svg", StatusCode::BAD_REQUEST),
+    ] {
+        let settings = serde_json::json!({
+            "platformIcon": name, "enabled": true,
+            "concurrencyLimit": null, "weight": 1, "groupIds": []
+        });
+        for (route, payload) in [
+            (
+                "update",
+                serde_json::json!({
+                    "accountId": "acct_api", "platformIcon": name, "enabled": true,
+                    "concurrencyLimit": null, "weight": 1, "groupIds": []
+                }),
+            ),
+            (
+                "import",
+                serde_json::json!({"provider": "openai", "data": {}, "settings": settings}),
+            ),
+            (
+                "oauth/complete",
+                serde_json::json!({
+                    "provider": "xai", "flowId": "flow-test", "callbackUrl": "code", "settings": settings
+                }),
+            ),
+        ] {
+            let request = Request::post(format!("/api/admin/accounts/{route}"))
+                .header("x-request-id", "req_account_icon")
+                .header(header::COOKIE, "cpr_session=valid-session")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap();
+            let response = admin::router::<AdminTestState>()
+                .with_state(fixture.state())
+                .oneshot(request)
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            if expected == StatusCode::BAD_REQUEST {
+                assert_eq!(status, expected, "{route}: {name}");
+                assert_eq!(body["message"], "platformIcon 字段不合法");
+            } else if route == "update" {
+                assert_eq!(status, expected, "{route}: {name}");
+            } else {
+                // 夹具 Provider 未实现导入和授权，合法图标应通过校验并到达 Provider
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {name}: {body}");
+                assert_eq!(body["message"], "该服务商不支持此操作");
+            }
+        }
     }
 }
 

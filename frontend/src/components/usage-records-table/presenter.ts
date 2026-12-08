@@ -64,8 +64,24 @@ export function usageTransportTypeClass(transport?: string | null) {
   return 'bg-z-fill-tertiary text-z-text-secondary'
 }
 
-export function usageAccountText(record: Pick<UsageCommonRecord, 'accountEmail' | 'accountName' | 'accountId'>) {
-  return record.accountEmail || record.accountName || record.accountId || '—'
+export type UsageAccountIdentity = Pick<UsageCommonRecord, 'accountName' | 'accountEmail' | 'accountId'>
+
+export function usageAccountDisplay(record: UsageAccountIdentity) {
+  const email = record.accountEmail?.trim()
+  const primary = record.accountName?.trim() || email || record.accountId || '—'
+  return {
+    primary,
+    secondary: email && email !== primary
+      ? email
+      : '',
+  }
+}
+
+export function usageAccountText(record: UsageAccountIdentity) {
+  const { primary, secondary } = usageAccountDisplay(record)
+  return secondary
+    ? `${primary} (${secondary})`
+    : primary
 }
 
 export function usageClientIp(record: { clientIp?: string | null }) {
@@ -77,10 +93,9 @@ export function usageUserAgent(record: { userAgent?: string | null }) {
 }
 
 export function usageReasoningEffort(record: UsageReasoningRecord) {
-  const reasoningEffort = record.reasoningEffort || '—'
   if (record.subagentKind)
-    return reasoningEffort
-  return record.reasoningPreset || reasoningEffort
+    return record.reasoningEffort
+  return record.reasoningPreset || record.reasoningEffort
 }
 
 export function usageModelDisplay(record: UsageModelRecord) {

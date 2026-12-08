@@ -2,10 +2,10 @@
 
 use async_trait::async_trait;
 use gateway_admin::{
-    model::{AdminError, pricing::PricingSyncPreview},
-    ports::pricing::{PricingCatalogSource, PricingSource, PricingSourceScope},
+    model::AdminError,
+    ports::pricing::{ExternalModelPrice, ExternalPrices, PricingSource, PricingSourceScope},
 };
-use gateway_core::metering::{ModelPriceOverride, TokenPrice, TokenPriceOverride};
+use gateway_core::metering::{TokenPrice, TokenPriceOverride};
 use serde_json::Value;
 use std::{collections::BTreeMap, time::Duration};
 
@@ -16,7 +16,7 @@ pub struct ModelsDevPricing;
 
 #[async_trait]
 impl PricingSource for ModelsDevPricing {
-    async fn fetch(&self, scope: &PricingSourceScope) -> Result<PricingSyncPreview, AdminError> {
+    async fn fetch(&self, scope: &PricingSourceScope) -> Result<ExternalPrices, AdminError> {
         let client = gateway_egress::http_client(None)
             .map_err(|_| source_error())?
             .https_only(true)
@@ -51,15 +51,15 @@ fn source_error() -> AdminError {
 pub fn decode_catalog(
     body: &[u8],
     scope: &PricingSourceScope,
-) -> Result<PricingSyncPreview, AdminError> {
+) -> Result<ExternalPrices, AdminError> {
     let catalog: Value = serde_json::from_slice(body).map_err(|_| source_error())?;
-    let models_for = |vendor: &str| catalog.get(vendor)?.get("models")?.as_object();
-    let mut external = PricingSyncPreview {
-        prices: BTreeMap::new(),
-        skipped: Vec::new(),
-    };
-    for provider in scope.direct_and_reference_vendors() {
-        let Some(models) = models_for(provider) else {
+    let mut result = ExternalPrices::new();
+    for provider in scope.vendors() {
+        let Some(models) = catalog
+            .get(provider)
+            .and_then(|p| p.get("models"))
+            .and_then(Value::as_object)
+        else {
             if scope.requires_catalog(provider) {
                 return Err(source_error());
             }
@@ -67,130 +67,82 @@ pub fn decode_catalog(
         };
         let mut prices = BTreeMap::new();
         for (model, value) in models {
-            if !valid_model_id(model) {
+            if model.is_empty()
+                || model.len() > 128
+                || model.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
                 continue;
             }
-            match model_price(provider, value) {
-                Some(price) => {
-                    prices.insert(model.clone(), price);
-                }
-                None => external.skipped.push(format!("{provider}/{model}")),
-            }
+            prices.insert(model.clone(), model_price(value));
         }
         if !prices.is_empty() {
-            external.prices.insert(provider.to_owned(), prices);
+            result.insert(provider.to_owned(), prices);
         }
     }
-    let mut ordered = PricingSyncPreview {
-        prices: BTreeMap::new(),
-        skipped: Vec::new(),
-    };
-    for (provider, source) in &scope.catalogs {
-        let PricingCatalogSource::OrderedStandard(vendors) = source else {
-            continue;
-        };
-        let mut prices = BTreeMap::new();
-        for &vendor in *vendors {
-            let Some(models) = models_for(vendor) else {
-                continue;
-            };
-            for (model, value) in models {
-                if !valid_model_id(model) || prices.contains_key(model) {
-                    continue;
-                }
-                match standard_price(value) {
-                    Some(price) => {
-                        prices.insert(model.clone(), price);
-                    }
-                    None => ordered.skipped.push(format!("{vendor}/{model}")),
-                }
-            }
-        }
-        if !prices.is_empty() {
-            ordered.prices.insert(provider.clone(), prices);
-        }
-    }
-    if external.prices.is_empty() && ordered.prices.is_empty() {
+    if !result
+        .values()
+        .any(|models| models.values().any(Option::is_some))
+    {
         return Err(source_error());
     }
-    Ok(scope.project(external, ordered))
+    Ok(result)
 }
 
-fn valid_model_id(model: &str) -> bool {
-    !model.is_empty()
-        && model.len() <= 128
-        && !model.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
-/// 只同步能用单一文本档位表示的价格
-fn standard_price(model: &Value) -> Option<ModelPriceOverride> {
+fn model_price(model: &Value) -> Option<ExternalModelPrice> {
     let output = model.pointer("/modalities/output")?.as_array()?;
     if output.len() != 1 || output[0].as_str()? != "text" {
         return None;
     }
     let cost = model.get("cost")?;
-    if ["input_audio", "output_audio", "tiers", "context_over_200k"]
-        .iter()
-        .any(|key| cost.get(key).is_some())
-    {
-        return None;
-    }
-    // 推理 Token 计入输出用量，只有与输出同价时才能按输出价准确计费
-    if let Some(reasoning) = cost.get("reasoning")
-        && reasoning.as_number().map(ToString::to_string)
-            != cost.get("output")?.as_number().map(ToString::to_string)
-    {
-        return None;
-    }
-    Some(ModelPriceOverride {
-        multiplier_bps: 10_000,
-        bands: BTreeMap::from([("standard".to_owned(), rates(cost)?)]),
-    })
-}
-
-fn model_price(provider: &str, model: &Value) -> Option<ModelPriceOverride> {
-    let output = model.pointer("/modalities/output")?.as_array()?;
-    if output.len() != 1 || output[0].as_str()? != "text" {
-        return None;
-    }
-    let cost = model.get("cost")?;
-    // Google 参考价只含文本单价，消费方须跳过无法据此拆分计费的音频请求
-    if ["reasoning", "input_audio", "output_audio"]
-        .iter()
-        .any(|key| cost.get(key).is_some() && !(provider == "google" && *key == "input_audio"))
-    {
-        return None;
-    }
-    let long_context_threshold = if provider == "openai" {
-        272_000
-    } else {
-        200_000
-    };
-    let mut bands = BTreeMap::from([("standard".to_owned(), rates(cost)?)]);
-    if let Some(tiers) = cost.get("tiers") {
-        let tiers = tiers.as_array()?;
-        if tiers.len() > 1 {
-            return None;
-        }
-        if let Some(tier) = tiers.first() {
-            if tier.pointer("/tier/size")?.as_u64()? != long_context_threshold {
-                return None;
+    let tiers = cost.get("tiers");
+    let legacy_context = cost.get("context_over_200k");
+    let long = if let Some(tiers) = tiers {
+        match tiers.as_array()?.as_slice() {
+            [] => None,
+            [tier] => {
+                let band = tier.get("tier")?;
+                // models.dev 把省略的类型定义为 context
+                if band.get("type").is_some_and(|kind| kind != "context") {
+                    return None;
+                }
+                Some((band.get("size")?.as_u64()?, tier))
             }
-            bands.insert("long_standard".to_owned(), rates(tier)?);
+            _ => return None,
         }
-    } else if let Some(long) = cost.get("context_over_200k") {
-        if long_context_threshold != 200_000 {
+    } else {
+        legacy_context.map(|tier| (200_000, tier))
+    };
+    let mut has_audio_input_price = cost.get("input_audio").is_some();
+    let long_context = if let Some((threshold, tier)) = long {
+        if tier.get("reasoning").is_some() {
             return None;
         }
-        bands.insert("long_standard".to_owned(), rates(long)?);
+        has_audio_input_price |= tier.get("input_audio").is_some();
+        Some((threshold, rates(tier)?))
+    } else {
+        None
+    };
+    let has_reasoning_price = cost.get("reasoning").is_some();
+    let standard = rates(cost)?;
+    // 只有同价的推理 Token 才能并入输出，消费方仍可拒绝独立声明
+    if has_reasoning_price
+        && cost.get("reasoning")?.as_number()? != cost.get("output")?.as_number()?
+    {
+        return None;
     }
-    Some(ModelPriceOverride {
-        multiplier_bps: 10_000,
-        bands,
+    Some(ExternalModelPrice {
+        standard,
+        long_context,
+        has_audio_input_price,
+        has_reasoning_price,
+        has_context_pricing: tiers.is_some() || legacy_context.is_some(),
     })
 }
 
 fn rates(cost: &Value) -> Option<TokenPriceOverride> {
+    if cost.get("output_audio").is_some() {
+        return None;
+    }
     let price = |key: &str| -> Option<TokenPrice> {
         cost.get(key)?.as_number()?.to_string().try_into().ok()
     };

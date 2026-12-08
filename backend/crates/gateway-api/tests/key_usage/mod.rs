@@ -360,9 +360,12 @@ async fn model_costs_use_the_session_key_and_requested_model_filter() {
         items: vec![DiagnosticObservation {
             key: "coding".to_owned(),
             name: "private-sentinel".to_owned(),
-            account_provider_kind: None,
+            account_email: None,
+            providers: Vec::new(),
+            platform_icon: None,
             account_authentication_kind: None,
             account_plan_type: None,
+            account_plan_type_display: None,
             request_count: 2,
             success_count: 2,
             failure_count: 0,

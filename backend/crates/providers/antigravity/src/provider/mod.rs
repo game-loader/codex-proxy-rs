@@ -2,10 +2,12 @@
 
 mod affinity;
 mod candidates;
+mod chat;
+mod chat_replay;
+mod count;
 mod execution;
 mod feedback;
 mod selection;
-mod translation;
 pub(crate) mod workers;
 
 use crate::{
@@ -41,6 +43,7 @@ pub(crate) struct AntigravityProvider {
     release: Arc<ReleaseService>,
     origin: url::Url,
     clients: crate::transport::ClientPool,
+    replay: Arc<chat_replay::ReplayCache>,
     feedback: Arc<AccountFeedbackStats>,
 }
 
@@ -67,6 +70,7 @@ impl AntigravityProvider {
             release,
             origin,
             clients: Default::default(),
+            replay: Default::default(),
             feedback: ports.account_feedback(),
         }
     }
@@ -75,7 +79,7 @@ impl AntigravityProvider {
 #[async_trait]
 impl Provider for AntigravityProvider {
     fn is_direct_account(&self, authentication_kind: &str) -> bool {
-        authentication_kind == "oauth"
+        crate::credential::Authentication::is_direct_account_kind(authentication_kind)
     }
 
     fn default_request_profile(
@@ -121,6 +125,27 @@ impl Provider for AntigravityProvider {
         context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
         self.execute_native(request, context).await
+    }
+
+    async fn query_client_model_catalog(
+        &self,
+        _client_api_key_id: &gateway_core::policy::ClientApiKeyId,
+        scope: &gateway_core::account::scope::FrozenAccountScope,
+        protocol: &str,
+        _client_version: &str,
+        _peer_route: Option<&http::HeaderValue>,
+    ) -> Result<
+        Option<Vec<gateway_core::routing::ProviderModelDescriptor>>,
+        gateway_core::routing::ProviderCatalogUnavailable,
+    > {
+        if protocol != gateway_protocol::genai::GENAI_PROTOCOL {
+            return Ok(None);
+        }
+        self.catalog
+            .client_model_catalog(scope)
+            .await
+            .map(Some)
+            .map_err(|_| gateway_core::routing::ProviderCatalogUnavailable)
     }
 }
 

@@ -69,6 +69,7 @@ mod tls;
 mod usage;
 mod websocket;
 mod websocket_pool;
+mod websocket_settings;
 
 pub(crate) fn websocket_accept_config() -> WebSocketConfig {
     let mut extensions = ExtensionsConfig::default();
@@ -281,7 +282,7 @@ async fn collect_backend_response(
     }
     if let Some(updates) = rate_limit_updates {
         for update in updates.lock().await.iter() {
-            rate_limit_headers.extend(rate_limits_to_header_pairs(update));
+            rate_limit_headers.extend(rate_limits_to_header_pairs(&update.rate_limits));
         }
     }
     if let Some(update) = response_metadata_updates {

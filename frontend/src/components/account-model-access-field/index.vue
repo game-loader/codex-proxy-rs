@@ -14,6 +14,7 @@ import { accountModelAccessError, accountModelIdError } from './validation'
 
 const props = withDefaults(defineProps<{
   accountId?: string
+  provider?: string
   groupId?: string | null
   disabled?: boolean
   allowPreserve?: boolean
@@ -177,7 +178,7 @@ function addModels(ids: readonly string[]) {
 }
 
 function handleSearchEnter(event: KeyboardEvent) {
-  if (event.isComposing)
+  if (event.isComposing || event.keyCode === 229)
     return
   event.preventDefault()
   if (canAdd.value)
@@ -206,7 +207,9 @@ async function load(refresh = false) {
         catalog.value = result.models
     }
     else {
-      const result = await (refresh ? refreshAccountModels : getAccountModels)({ accountId: id }, options)
+      const result = refresh
+        ? await refreshAccountModels({ accountId: id, provider: props.provider }, options)
+        : await getAccountModels({ accountId: id }, options)
       if (request.isCurrent(requestId)) {
         catalog.value = result.models
         catalogObservedAtDisplay.value = result.observedAt ? result.observedAtDisplay : undefined
@@ -317,7 +320,6 @@ watch(search, () => {
           v-if="mode === 'allowlist' && imageModelPresets.length"
           variant="plain"
           :aria-label="t('accounts.modelAccess.addImageModels')"
-          :title="t('accounts.modelAccess.addImageModels')"
           :disabled="disabled || allImageModelsSelected"
           @click="addModels(imageModelPresets)"
         >

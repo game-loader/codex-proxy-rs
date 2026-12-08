@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 pub use crate::capabilities::RequestFacts;
 
 use crate::anthropic::{ANTHROPIC_PROTOCOL, messages_request_effort};
+use crate::chat_completions::{self, CHAT_PROTOCOL};
 use crate::genai::{self, GENAI_PROTOCOL};
 use crate::openai::{OPENAI_PROTOCOL, codex_responses_request_semantics_with_turn_metadata};
 
@@ -21,6 +22,21 @@ pub struct RequestObservation {
     pub subagent_kind: Option<String>,
     /// 当前请求是否声明压缩
     pub compact: bool,
+}
+
+/// 计数入口的生成封套优先于顶层内容，沿用生成请求的协议观测
+#[must_use]
+pub fn token_count_observation(
+    protocol: &str,
+    body: &Map<String, Value>,
+    context: &Map<String, Value>,
+) -> RequestObservation {
+    let body = if protocol == GENAI_PROTOCOL {
+        genai::count_tokens_request(body).unwrap_or(body)
+    } else {
+        body
+    };
+    request_observation(protocol, body, context, None)
 }
 
 /// 旧配置只由状态所属 Provider 提供，是否继承仍由当前协议的续接语义决定
@@ -46,6 +62,10 @@ pub fn request_observation(
                 compact: semantics.compact,
             }
         }
+        CHAT_PROTOCOL => RequestObservation {
+            reasoning_effort: chat_completions::request_effort(body).map(str::to_owned),
+            ..RequestObservation::default()
+        },
         ANTHROPIC_PROTOCOL => RequestObservation {
             reasoning_effort: messages_request_effort(body).map(str::to_owned),
             ..RequestObservation::default()
@@ -61,20 +81,17 @@ pub fn request_observation(
 /// 按协议提取能力事实，未知协议保留空事实供其 owner 补齐
 #[must_use]
 pub fn request_facts(protocol: &str, body: &Map<String, Value>) -> RequestFacts {
-    let mut facts = RequestFacts {
-        tools: body
-            .get("tools")
-            .and_then(Value::as_array)
-            .is_some_and(|v| !v.is_empty()),
-        ..RequestFacts::default()
-    };
+    let mut facts = RequestFacts::default();
     match protocol {
         OPENAI_PROTOCOL => {
             facts.max_output_tokens = body
                 .get("max_output_tokens")
                 .and_then(Value::as_u64)
                 .filter(|n| *n > 0);
-            facts.vision = contains_type(body.get("input"), "input_image");
+            facts.vision = body
+                .get("input")
+                .and_then(Value::as_array)
+                .is_some_and(|items| items.iter().any(responses_item_has_image));
             facts.image_generation = requests_image_generation(body);
             facts.reasoning = body.get("reasoning").is_some_and(Value::is_object);
             facts.json_schema = body
@@ -90,7 +107,14 @@ pub fn request_facts(protocol: &str, body: &Map<String, Value>) -> RequestFacts 
         }
         ANTHROPIC_PROTOCOL => {
             facts.max_output_tokens = body.get("max_tokens").and_then(Value::as_u64);
-            facts.vision = contains_type(body.get("messages"), "image");
+            facts.vision = body
+                .get("messages")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|message| message.get("content")?.as_array())
+                .flatten()
+                .any(messages_block_has_image);
             facts.reasoning = body
                 .get("thinking")
                 .and_then(|v| v.get("type"))
@@ -104,8 +128,13 @@ pub fn request_facts(protocol: &str, body: &Map<String, Value>) -> RequestFacts 
                 == Some("json_schema");
         }
         GENAI_PROTOCOL => genai::request_facts(body, &mut facts),
-        _ => {}
+        CHAT_PROTOCOL => return chat_completions::request_facts(body),
+        _ => return facts,
     }
+    facts.tools = body
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| !tools.is_empty());
     facts
 }
 
@@ -138,13 +167,40 @@ fn is_image_tool(value: &Value) -> bool {
     value.get("type").and_then(Value::as_str) == Some("image_generation")
 }
 
-fn contains_type(value: Option<&Value>, expected: &str) -> bool {
-    match value {
-        Some(Value::Array(values)) => values.iter().any(|v| contains_type(Some(v), expected)),
-        Some(Value::Object(object)) => {
-            object.get("type").and_then(Value::as_str) == Some(expected)
-                || object.values().any(|v| contains_type(Some(v), expected))
+fn responses_item_has_image(item: &Value) -> bool {
+    let content = match item.get("type").and_then(Value::as_str) {
+        Some("message") => item.get("content"),
+        None if item.get("role").is_some_and(Value::is_string) => item.get("content"),
+        Some("function_call_output" | "custom_tool_call_output") => item.get("output"),
+        Some("computer_call_output") => return item["output"]["type"] == "computer_screenshot",
+        _ => return false,
+    };
+    content
+        .and_then(Value::as_array)
+        .is_some_and(|parts| parts.iter().any(|part| part["type"] == "input_image"))
+}
+
+fn messages_block_has_image(block: &Value) -> bool {
+    match block["type"].as_str() {
+        Some("tool_result") => block["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(messages_media_has_image)),
+        Some("web_fetch_tool_result") => {
+            let result = &block["content"];
+            result["type"] == "web_fetch_result" && document_has_image(&result["content"])
         }
-        _ => false,
+        _ => messages_media_has_image(block),
     }
+}
+
+fn messages_media_has_image(block: &Value) -> bool {
+    block["type"] == "image" || document_has_image(block)
+}
+
+fn document_has_image(block: &Value) -> bool {
+    block["type"] == "document"
+        && block["source"]["type"] == "content"
+        && block["source"]["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|part| part["type"] == "image"))
 }

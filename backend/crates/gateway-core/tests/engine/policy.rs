@@ -75,8 +75,10 @@ fn candidate(id: &str) -> AccountCandidate {
         .with_scheduling(None, AccountWeight::new(100).unwrap()),
         signals: AccountRuntimeSignals {
             in_flight: 0,
+            recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
+            daily_used_percent: None,
             quota_reset_windows: None,
             quota_remaining_rank: None,
             cooldown: None,
@@ -112,6 +114,7 @@ fn context() -> AccountSelectionContext {
         excluded_accounts: BTreeSet::new(),
         busy_accounts: Default::default(),
         preferred_account: Some(account_id("acct_a")),
+        bound_session_account: None,
         preferred_account_overrides_weight: true,
         round_robin_cursor: 0,
         eligibility: AccountEligibilityPolicy::Enforce,

@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { ArrowInDownSquareHalf } from '@boxicons/vue'
-
 import { ZCheckbox, ZConfirmDialog, ZIconButton, ZPageHeader, ZSegmented } from '@codex-proxy/ui'
 
-import { PackageOpen, PanelsTopLeft, RefreshCw } from '@lucide/vue'
+import { Download, PackageOpen, PanelsTopLeft, RefreshCw } from '@lucide/vue'
+
 import { computed, shallowRef } from 'vue'
 
 import { useI18n } from 'vue-i18n'
@@ -38,7 +37,7 @@ const tabOptions = computed(() => ([
 </script>
 
 <template>
-  <div class="flex h-[calc(100dvh-2rem)] min-h-0 w-full flex-none! flex-col gap-3 overflow-hidden min-[961px]:h-[calc(100dvh-3rem)]">
+  <div class="flex h-page min-h-0 w-full flex-none! flex-col gap-3 overflow-hidden">
     <ZPageHeader :title="t('navigation.plugins')" :description="t('plugins.management.description')" />
 
     <div class="flex shrink-0 items-start gap-3">
@@ -49,7 +48,7 @@ const tabOptions = computed(() => ([
       />
       <div class="flex shrink-0 items-center gap-1">
         <ZIconButton :aria-label="t('plugins.installation.installPlugin')" variant="solid" @click="management.openInstall('upload')">
-          <ArrowInDownSquareHalf pack="filled" class="size-5" />
+          <Download class="size-5" />
         </ZIconButton>
         <ZIconButton :aria-label="t('plugins.management.refresh')" variant="solid" :loading="management.loading.value" @click="management.refresh()">
           <template #loading>

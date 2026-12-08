@@ -50,7 +50,7 @@ function refreshPage() {
   void refreshPlugins()
 }
 
-const { showConfig, configKey, configuring, apiBaseUrl, openConfig, copyConfig } = useKeyConfig()
+const { showConfig, configKey, configuring, openConfig, copyConfig } = useKeyConfig()
 </script>
 
 <template>
@@ -65,7 +65,7 @@ const { showConfig, configKey, configuring, apiBaseUrl, openConfig, copyConfig }
                 v-for="page in view.pages"
                 :key="page.id"
                 :to="pluginPageLocation(view, page, 'key')"
-                :title="view.name"
+                :aria-label="`${view.name}：${page.title}`"
                 class="inline-flex h-z-control-sm items-center rounded-z bg-z-primary-container px-2.5 text-z-sm text-z-primary-on-container no-underline outline-none transition-colors hover:bg-z-primary-container-hover focus-visible:ring-2 focus-visible:ring-z-control-outline motion-reduce:transition-none"
               >
                 {{ page.title }}
@@ -96,6 +96,6 @@ const { showConfig, configKey, configuring, apiBaseUrl, openConfig, copyConfig }
         <KeyUsageRecords v-model:kind="kind" :rows="items" :pagination="{ currentPage, pageSize, total }" :loading="recordsLoading" @page-change="changePage" @page-size-change="changePageSize" />
       </div>
     </ZScrollbar>
-    <ApiKeyConfigModal v-model="showConfig" :title="t('usage.header.keyConfiguration')" :api-key="configKey" :api-base-url="apiBaseUrl" @copy="copyConfig" @after-leave="configKey = null" />
+    <ApiKeyConfigModal v-model="showConfig" :title="t('usage.header.keyConfiguration')" :api-key="configKey" @copy="copyConfig" @closed="configKey = null" />
   </main>
 </template>

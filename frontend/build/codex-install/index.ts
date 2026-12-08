@@ -65,16 +65,15 @@ export function codexInstallScripts(): Plugin {
         this.addWatchFile(new URL(name, import.meta.url).pathname)
     },
     configureServer(server) {
+      const prefix = `${server.config.base}${SCRIPT_DIRECTORY}/`
       server.middlewares.use((request, response, next) => {
         const path = request.url?.split('?')[0] ?? ''
-        const render = path.startsWith(`/${SCRIPT_DIRECTORY}/`)
-          ? scripts[path.slice(SCRIPT_DIRECTORY.length + 2)]
-          : undefined
-        if (!render)
+        const name = path.slice(prefix.length)
+        if (!path.startsWith(prefix) || !Object.hasOwn(scripts, name))
           return next()
         response.setHeader('Content-Type', 'text/plain; charset=utf-8')
         response.setHeader('Cache-Control', 'no-cache')
-        response.end(render())
+        response.end(scripts[name]())
       })
     },
     generateBundle() {

@@ -2470,8 +2470,10 @@ impl Provider for PolicySelectingProvider {
             account,
             signals: AccountRuntimeSignals {
                 in_flight: 0,
+                recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,
+                daily_used_percent: None,
                 quota_reset_windows: None,
                 quota_remaining_rank: None,
                 cooldown: None,
@@ -2485,6 +2487,7 @@ impl Provider for PolicySelectingProvider {
             excluded_accounts: attempt.excluded_accounts().clone(),
             busy_accounts: Default::default(),
             preferred_account: attempt.required_account().cloned(),
+            bound_session_account: None,
             preferred_account_overrides_weight: true,
             round_robin_cursor: 0,
             eligibility: AccountEligibilityPolicy::Enforce,
@@ -3067,8 +3070,14 @@ impl Provider for ChargedProvider {
         request: ProviderRequest,
         context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
-        self.policies.lock().unwrap().push(context.fast_mode());
         let candidate = request.candidate();
+        self.policies
+            .lock()
+            .unwrap()
+            .push(context.fast_mode_for_account(
+                &ProviderAccountId::new("acct_start").unwrap(),
+                candidate.upstream_model().unwrap().as_str(),
+            ));
         let metadata = ProviderCallMetadata::new(
             candidate.provider().clone(),
             candidate.upstream_model().unwrap().clone(),
@@ -3509,8 +3518,10 @@ fn account_probe_should_not_write_to_the_persistent_execution_store() {
 #[test]
 fn probe_failures_should_be_observable_without_a_model_request_row() {
     let store = Arc::new(TrackingExecutionStore::default());
-    let providers = ProviderRegistry::new([Arc::new(FailingProvider) as Arc<dyn Provider>])
-        .expect("provider registry");
+    let providers = ProviderRegistry::new([
+        Arc::new(FailingProvider { include_body: true }) as Arc<dyn Provider>
+    ])
+    .expect("provider registry");
     let service = DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(probe_snapshot()),
         store.clone(),
@@ -3547,7 +3558,9 @@ fn probe_failures_should_be_observable_without_a_model_request_row() {
     );
     assert_eq!(
         upstream.body(),
-        &Bytes::from_static(br#"{"error":{"message":"source upstream failure"}}"#),
+        Some(&Bytes::from_static(
+            br#"{"error":{"message":"source upstream failure"}}"#
+        )),
     );
     assert!(!format!("{error:?}").contains("source upstream failure"));
     assert!(!store.touched.load(Ordering::SeqCst));
@@ -3687,8 +3700,10 @@ fn probe_observation_store_failure_preserves_the_provider_error() {
         fail_probe_observation: AtomicBool::new(true),
         ..TrackingExecutionStore::default()
     });
-    let providers = ProviderRegistry::new([Arc::new(FailingProvider) as Arc<dyn Provider>])
-        .expect("provider registry");
+    let providers = ProviderRegistry::new([Arc::new(FailingProvider {
+        include_body: false,
+    }) as Arc<dyn Provider>])
+    .expect("provider registry");
     let service = DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(probe_snapshot()),
         store.clone(),
@@ -3715,9 +3730,15 @@ fn probe_observation_store_failure_preserves_the_provider_error() {
     assert_eq!(error.kind(), GatewayErrorKind::UpstreamUnavailable);
     assert!(!store.touched.load(Ordering::SeqCst));
     assert!(store.probe_failures().is_empty());
+    let upstream = error.upstream_response().unwrap();
+    assert_eq!(upstream.status(), 403);
+    assert!(upstream.body().is_none());
+    assert!(upstream.content_type().is_none());
 }
 
-struct FailingProvider;
+struct FailingProvider {
+    include_body: bool,
+}
 
 #[derive(Clone, Copy)]
 enum CatalogProvider {
@@ -3757,7 +3778,7 @@ impl Provider for CatalogProvider {
     > {
         assert!(scope.allows(&ProviderAccountId::new("acct_start").expect("account")));
         assert!(!scope.allows(&ProviderAccountId::new("acct_other").expect("account")));
-        assert_eq!((protocol, version), ("codex", "0.154.0"));
+        assert_eq!((protocol, version), ("openai", "0.154.0"));
         match self {
             Self::Unavailable => return Err(gateway_core::routing::ProviderCatalogUnavailable),
             Self::Empty => return Ok(Some(Vec::new())),
@@ -3835,6 +3856,7 @@ fn client_catalog_forwards_scope_maps_whole_objects_and_omits_unroutable_models(
         .into_iter()
         .map(|(id, account)| ContributedModel {
             owner: "catalog-plugin".into(),
+            protocol: "openai".into(),
             id: PublicModelId::new(id).unwrap(),
             provider: ProviderKind::new("openai").unwrap(),
             accounts: [ProviderAccountId::new(account).unwrap()].into(),
@@ -3878,7 +3900,7 @@ fn client_catalog_forwards_scope_maps_whole_objects_and_omits_unroutable_models(
             Arc::new(crate::RecordingDiagnostics::default()),
         );
         let client = service.authenticate("sk_start_test").expect("authenticate");
-        let result = block_on(service.client_model_catalog(&client, "codex", "0.154.0", None));
+        let result = block_on(service.client_model_catalog(&client, "openai", "0.154.0", None));
         if matches!(provider, CatalogProvider::Unavailable) {
             assert!(
                 result.is_err(),
@@ -3955,11 +3977,18 @@ fn client_catalog_prefers_scoped_profiles_in_provider_order() {
         });
         let contributions = [
             ("extra", "acct_start"),
+            ("messages-only", "acct_start"),
             ("z-last", "acct_other"),
             ("shared-model", "acct_start"),
         ]
         .map(|(id, account)| ContributedModel {
             owner: "catalog-plugin".into(),
+            protocol: if id == "messages-only" {
+                "anthropic"
+            } else {
+                "openai"
+            }
+            .into(),
             id: PublicModelId::new(id).unwrap(),
             provider: kind.clone(),
             accounts: [ProviderAccountId::new(account).unwrap()].into(),
@@ -3999,7 +4028,7 @@ fn client_catalog_prefers_scoped_profiles_in_provider_order() {
         );
         let client = service.authenticate("sk_start_test").unwrap();
         let models =
-            block_on(service.client_model_catalog(&client, "codex", "0.154.0", None)).unwrap();
+            block_on(service.client_model_catalog(&client, "openai", "0.154.0", None)).unwrap();
         let profiles = models
             .iter()
             .map(|entry| {
@@ -4047,6 +4076,13 @@ impl Provider for FailingProvider {
         _request: ProviderRequest,
         _context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
+        if !self.include_body {
+            return Err(ProviderError::new(
+                ProviderErrorKind::PermissionDenied,
+                UpstreamSendState::Sent,
+            )
+            .with_status(403));
+        }
         Err(
             ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent)
                 .with_client_visible_upstream_response(ClientVisibleUpstreamResponse::new(
@@ -4764,7 +4800,7 @@ fn start_snapshot_with_image_policy(
                 account_scope(&provider, "acct_start")
                     .as_ref()
                     .clone()
-                    .with_fast_mode(fast_mode)
+                    .with_fast_mode_override(Some(fast_mode))
                     .with_image_generation(allow_image_generation),
             ),
             enabled,
@@ -5083,7 +5119,26 @@ fn queue_timeout_and_rpm_rejection_leave_no_new_admission() {
             .await
             .err()
             .unwrap();
-        assert_eq!(limited.kind(), GatewayErrorKind::RateLimited);
+        assert_eq!(limited.kind(), GatewayErrorKind::KeyRateLimited);
+        assert_eq!(admissions.granted.load(Ordering::SeqCst), 1);
+        drop(running);
+    });
+}
+
+#[test]
+fn disabled_key_queue_reports_the_concurrency_limit() {
+    block_on(async {
+        let (service, admissions) = queue_service(1, 0, Duration::from_secs(1));
+        let running = service
+            .start(request(&service, ClientTransport::HttpJson))
+            .await
+            .unwrap();
+        let rejected = service
+            .start(request(&service, ClientTransport::HttpJson))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(rejected.kind(), GatewayErrorKind::KeyConcurrencyLimited);
         assert_eq!(admissions.granted.load(Ordering::SeqCst), 1);
         drop(running);
     });
@@ -5268,14 +5323,12 @@ fn invalid_request_settings_leave_the_prepared_execution_unchanged() {
     let client = service.authenticate("sk_start_test").unwrap();
     let prepared = service.prepare_verified_execution(client).unwrap();
     let baseline = prepared.request_settings().execution_values().unwrap();
-    for field in [
-        "openai_oauth_guardian_review_model",
-        "openai_request_country",
-    ] {
-        let mut incomplete = serde_json::to_value(&baseline).unwrap();
-        incomplete["runtime"].as_object_mut().unwrap().remove(field);
-        assert!(serde_json::from_value::<ExecutionSettings>(incomplete).is_err());
-    }
+    let mut incomplete = serde_json::to_value(&baseline).unwrap();
+    incomplete["runtime"]
+        .as_object_mut()
+        .unwrap()
+        .remove("openai_request_settings");
+    assert!(serde_json::from_value::<ExecutionSettings>(incomplete).is_err());
     let mut invalid = serde_json::to_value(&baseline).unwrap();
     invalid["runtime"]["responses_max_decompressed_body_bytes"] = json!(0);
     invalid["fast_mode"] = json!("disabled");
@@ -5481,7 +5534,7 @@ fn entry_settings_freeze_authentication_and_rebase_only_explicit_overrides() {
                 .execution_values()
                 .unwrap()
                 .fast_mode,
-            FastMode::Disabled
+            Some(FastMode::Disabled)
         );
         assert_eq!(
             prepared
@@ -5604,7 +5657,7 @@ fn child_settings_recompute_key_scope_without_inheriting_parent_defaults() {
                     account_scope(&provider, "acct_start")
                         .as_ref()
                         .clone()
-                        .with_fast_mode(FastMode::Disabled)
+                        .with_fast_mode_override(Some(FastMode::Disabled))
                         .with_request_profiles(profiles(name)),
                 ),
                 true,
@@ -5643,7 +5696,7 @@ fn child_settings_recompute_key_scope_without_inheriting_parent_defaults() {
         let configuration = RequestSettings::new(snapshots.acquire().unwrap())
             .with_execution(parent.client().policy(), previous.timeout_ms);
         let mut values = previous.clone();
-        values.fast_mode = FastMode::Default;
+        values.fast_mode = Some(FastMode::Default);
         values.client_limits = RateLimits::unlimited();
         values.timeout_ms = Some(90_000);
         let mut runtime = serde_json::to_value(&values.runtime).unwrap();
@@ -5677,7 +5730,7 @@ fn child_settings_recompute_key_scope_without_inheriting_parent_defaults() {
                 Some(actual.clone())
             );
             assert_eq!(actual.client_limits.max_concurrency, expected_limit);
-            assert_eq!(actual.fast_mode, expected_fast);
+            assert_eq!(actual.fast_mode, Some(expected_fast));
             assert_eq!(actual.timeout_ms, expected_timeout);
             let facts = serde_json::to_value(actual.runtime).unwrap();
             assert_eq!(facts["request_profiles"]["openai"]["identity"], profile);

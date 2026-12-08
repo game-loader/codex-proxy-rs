@@ -67,7 +67,6 @@ const {
   showImportKeyModal,
   selectedImportKey,
   revealingKeys,
-  openAiBaseUrl,
   showCreatedKey,
   clearCreatedKey,
   copyToClipboard,
@@ -152,14 +151,14 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full flex-col overflow-hidden">
+  <div class="flex h-page min-h-min! w-full flex-none! flex-col">
     <ZPageHeader
       :title="t('navigation.apiKeys')"
       :description="t('keys.page.description')"
     />
 
     <ZCard
-      class="mt-5 flex h-[calc(100dvh-136px)] min-h-125 flex-col"
+      class="mt-5 flex min-h-125 flex-1 basis-0 flex-col"
     >
       <template #header>
         <ApiKeyFilters
@@ -217,17 +216,17 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
               <ApiKeyBudgetCell :api-key="row" />
             </template>
             <template #limits="{ row }">
-              <dl class="m-0 grid grid-cols-[max-content_max-content] gap-x-2 gap-y-1 text-xs tabular-nums">
+              <dl class="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs tabular-nums">
                 <dt class="text-right text-z-text-tertiary">
                   {{ t('keys.page.concurrency') }}
                 </dt>
-                <dd class="m-0 whitespace-nowrap text-z-text">
+                <dd class="m-0 break-all whitespace-normal text-z-text">
                   {{ row.maxConcurrency || '∞' }}
                 </dd>
                 <dt class="text-right text-z-text-tertiary">
                   RPM
                 </dt>
-                <dd class="m-0 whitespace-nowrap text-z-text">
+                <dd class="m-0 break-all whitespace-normal text-z-text">
                   {{ row.requestsPerMinute || '∞' }}
                 </dd>
               </dl>
@@ -236,7 +235,7 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
               <ApiKeyStatusBadge :api-key="row" />
             </template>
             <template #lastUsedAt="{ row }">
-              <LastUsedAtCell :value="row.lastUsedAt" :full-display="row.lastUsedAtFullDisplay" />
+              <LastUsedAtCell :value="row.lastUsedAt" />
             </template>
             <template #actions="{ row }">
               <ApiKeyActions
@@ -276,7 +275,7 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
       :editing="Boolean(editingKey)"
       :saving="savingKey"
       @save="requestSave"
-      @after-leave="clearCustomKey"
+      @closed="clearCustomKey"
     />
 
     <ApiKeyCreatedModal
@@ -284,10 +283,10 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
       :created-key="createdKey"
       @copy="copyToClipboard"
       @import-client="importCreatedKey"
-      @after-leave="clearCreatedKey"
+      @closed="clearCreatedKey"
     />
 
-    <ApiKeyStatisticsModal v-if="statisticsKey" :api-key="statisticsKey" @close="statisticsKey = null" />
+    <ApiKeyStatisticsModal v-if="statisticsKey" :api-key="statisticsKey" @closed="statisticsKey = null" />
 
     <ApiKeyBudgetResetModal
       v-model="showBudgetResetModal"
@@ -298,15 +297,14 @@ watch([showFormModal, showBatchEdit], ([editor, batch]) => {
     <ApiKeyConfigModal
       v-model="showUseKeyModal"
       :api-key="selectedUseKey"
-      :api-base-url="openAiBaseUrl"
       @copy="copyToClipboard"
-      @after-leave="selectedUseKey = null"
+      @closed="selectedUseKey = null"
     />
 
     <ClientImportModal
       v-model="showImportKeyModal"
       @select="importSelectedKey"
-      @after-leave="selectedImportKey = null"
+      @closed="selectedImportKey = null"
     />
 
     <ZConfirmDialog

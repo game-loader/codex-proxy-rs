@@ -38,7 +38,11 @@ async fn plan_display_uses_pro_short_names_and_codex_status_labels_for_other_kno
         ("SCI_PLUS", "Academic Researchers Plus"),
         ("Future_Plan", "Future_Plan"),
     ] {
-        assert_eq!(admin.plan_type_display(raw), display, "{raw}");
+        assert_eq!(
+            admin.plan_type_display(raw).as_deref(),
+            Some(display),
+            "{raw}"
+        );
     }
 }
 
@@ -600,7 +604,7 @@ async fn openai_admin_provider_exposes_live_wire_profile_and_validated_billing()
 }
 
 #[tokio::test]
-async fn openai_legacy_billing_should_not_infer_long_context_flag() {
+async fn openai_billing_reconstruction_does_not_infer_long_context_flag() {
     let config = valid_config();
     let bundle = provider_openai::initialize(
         config.config.clone(),
@@ -623,7 +627,7 @@ async fn openai_legacy_billing_should_not_infer_long_context_flag() {
                 amount: "1.5".parse().expect("stored total"),
             },
         })
-        .expect("legacy billing")
+        .expect("reconstructed billing")
         .expect("matching billing breakdown");
 
     assert_eq!(billing.total_amount.amount.as_str(), "1.5");
@@ -1061,6 +1065,7 @@ async fn openai_admin_batch_quota_isolates_stale_and_invalid_observations() {
             };
             store
                 .compare_and_swap_quota(QuotaObservation {
+                    merge_base: None,
                     quota_pause: None,
                     expected_connection: None,
                     account_id: account.id().clone(),
@@ -1412,6 +1417,7 @@ async fn openai_admin_projects_free_plan_from_cached_quota_when_account_claims_o
     let observed_at = SystemTime::now();
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             plan_type: None,
@@ -1457,8 +1463,10 @@ async fn openai_admin_projects_free_plan_from_cached_quota_when_account_claims_o
         .expect("read cached free quota");
     assert_eq!(quota.plan_type.as_deref(), Some("free"));
     assert_eq!(
-        admin.plan_type_display(quota.plan_type.as_deref().expect("plan")),
-        "Free"
+        admin
+            .plan_type_display(quota.plan_type.as_deref().expect("plan"))
+            .as_deref(),
+        Some("Free")
     );
 }
 
@@ -1529,6 +1537,7 @@ async fn openai_admin_provider_projects_official_codex_quota_and_independent_buc
     let observed_at = SystemTime::now();
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             plan_type: None,
@@ -1565,6 +1574,10 @@ async fn openai_admin_provider_projects_official_codex_quota_and_independent_buc
         .collect::<Vec<_>>();
 
     assert_eq!(monthly.len(), 1);
+    assert_eq!(
+        monthly[0].local_usage_attribution,
+        QuotaLocalUsageAttribution::AccountWide
+    );
     assert!(monthly.iter().any(|window| {
         window.label == "月额度"
             && window.limit_id.as_deref() == Some("codex")
@@ -1595,22 +1608,18 @@ async fn openai_admin_provider_projects_official_codex_quota_and_independent_buc
     assert_eq!(review.label, "周额度");
     assert_eq!(review.limit_name.as_deref(), Some("code_review"));
     assert_eq!(review.role, Some(ProviderQuotaWindowRole::Primary));
+    assert_eq!(
+        review.local_usage_attribution,
+        QuotaLocalUsageAttribution::Unavailable
+    );
     let spark = quota
         .windows
         .iter()
         .find(|window| window.limit_id.as_deref() == Some("codex_bengalfox"))
         .expect("Spark quota");
     assert_eq!(
-        (
-            monthly[0].local_usage_attribution,
-            review.local_usage_attribution,
-            spark.local_usage_attribution,
-        ),
-        (
-            QuotaLocalUsageAttribution::AccountWide,
-            QuotaLocalUsageAttribution::Unavailable,
-            QuotaLocalUsageAttribution::Unavailable,
-        ),
+        spark.local_usage_attribution,
+        QuotaLocalUsageAttribution::Unavailable
     );
 }
 
@@ -1633,6 +1642,7 @@ async fn openai_admin_keeps_confirmed_exhaustion_separate_from_raw_usage_display
     let observed_at = SystemTime::now();
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             expected_connection: None,
             plan_type: None,
@@ -1746,6 +1756,7 @@ async fn openai_admin_preserves_expired_window_usage_and_exhaustion_attribution(
         };
         store
             .compare_and_swap_quota(QuotaObservation {
+                merge_base: None,
                 quota_pause: None,
                 expected_connection: None,
                 plan_type: None,

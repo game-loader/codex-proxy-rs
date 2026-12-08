@@ -28,13 +28,8 @@ fn explicit_guardian_role<'a>(
     }
 }
 
-/// 官方 Codex 客户端据此触发完整历史重放的稳定错误码
-pub(crate) const PREVIOUS_RESPONSE_NOT_FOUND_CODE: &str = "previous_response_not_found";
 /// Responses WebSocket 用于回传同一 turn 不透明状态的官方 client metadata 键
 pub(crate) const X_CODEX_TURN_STATE_CLIENT_METADATA_KEY: &str = "x-codex-turn-state";
-/// 本地生成 history unavailable 错误时使用的官方提示文本
-pub(crate) const PREVIOUS_RESPONSE_NOT_FOUND_MESSAGE: &str =
-    "Previous response was not found. Retrying the full request.";
 /// Codex 自动审批（Guardian）请求声明的子代理类型
 const GUARDIAN_SUBAGENT_KIND: &str = "guardian";
 /// 分组显式覆盖后的档位；强制加速仅使用所选账号对该模型的目录声明
@@ -100,7 +95,7 @@ pub struct CodexResponsesRequest {
     pub client_ip: Option<String>,
     /// 客户端 User-Agent，仅用于管理端使用记录展示
     pub client_user_agent: Option<String>,
-    /// 已鉴权客户端 API key 的稳定 ID，仅用于事实归因
+    /// 已鉴权 Client Key 的稳定 ID，用于约束连接内的历史续接
     pub client_api_key_id: Option<String>,
     /// 是否偏好 WebSocket 传输
     pub use_websocket: bool,
@@ -879,7 +874,7 @@ impl CodexResponsesRequest {
     }
 
     /// Codex 仅为实际选中的专用审核模型补 reviewer 标记，显式头及中间件仍有各自的覆盖权
-    pub(crate) fn oauth_guardian_role(
+    pub(crate) fn effective_guardian_role(
         &self,
         middleware_headers: &[MiddlewareHeader],
     ) -> Option<CodexGuardianRole> {

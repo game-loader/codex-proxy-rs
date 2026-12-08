@@ -21,11 +21,10 @@ use wiremock::{
 async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_payload() {
     let server = MockServer::start().await;
     let (origin, access_token) = refreshed_credential(&server).await;
-    let profile =
-        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
-    // 官方 macOS arm64 Desktop 2.34.0 在默认参数下实际发送的已认证请求头
-    let user_agent =
-        "antigravity/hub/2.34.0 (aidev_client; os_type=darwin; arch=arm64; cl=1026637980)";
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
+    let user_agent = "antigravity/hub/2.37.0 (aidev_client; os_type=darwin; arch=arm64)";
     let client = CloudCodeClient::new(&origin, None, &profile).unwrap();
     let post = |p| {
         Mock::given(method("POST"))
@@ -59,7 +58,7 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
         .mount(&server)
         .await;
     let catalog = client.catalog(&access_token).await.unwrap();
-    assert_eq!(catalog.models["fixture-model"].name, "Fixture Model");
+    assert_eq!(catalog.models["fixture-model"].name(), "Fixture Model");
     let body=br#"{ "contents":[{"parts":[{"functionResponse":{"name":"lookup","response":{"x":1}},"thoughtSignature":"opaque"}]}],"unknown":98765432109876543210987654,"systemInstruction":{"parts":[{"text":"You are Claude Code."}]},"system_instruction":{"parts":[{"text":"old"}]} }"#;
     let reply = r#"{ "responseId":"r","candidates":[{"content":{"parts":[{"text":"hidden","thought":true},{"text":"ok"},{"functionCall":{"name":"lookup","args":{"text":"not output"}}}]},"finishReason":"STOP"},{"index":1,"content":{"parts":[{"text":"other candidate"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":2},"extra":98765432109876543210987654 }"#;
     let received_body = move |r: &wiremock::Request| {
@@ -78,7 +77,8 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
                 .as_str()
                 .unwrap()
                 .starts_with("You are Antigravity,")
-            && !system.to_string().contains("Claude Code")
+            && system["parts"][1]["text"] == "You are Claude Code."
+            && system["parts"].as_array().unwrap().len() == 2
     };
     post("/v1internal:generateContent")
         .and(received_body)
@@ -110,11 +110,11 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
     for stream in [false, true] {
         let res = client
             .generate(
-                &catalog.project,
+                catalog.project.as_deref().unwrap(),
                 "fixture-model",
                 &access_token,
                 body,
-                stream,
+                stream.into(),
                 &[],
             )
             .await
@@ -172,8 +172,9 @@ async fn oauth_refresh_and_native_generate_preserve_grant_profile_and_wire_paylo
 #[tokio::test]
 async fn streamed_text_is_projected_once_across_native_frames() {
     let server = MockServer::start().await;
-    let profile =
-        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
     let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
     let frames = [
         json!({"candidates":[{"content":{"parts":[{"text":""}]}}]}),
@@ -192,7 +193,7 @@ async fn streamed_text_is_projected_once_across_native_frames() {
         .mount(&server)
         .await;
     let response = client
-        .generate("p", "m", "fixture", b"{}", true, &[])
+        .generate("p", "m", "fixture", b"{}", true.into(), &[])
         .await
         .unwrap();
     let events = transport::events(
@@ -250,12 +251,13 @@ async fn streamed_text_is_projected_once_across_native_frames() {
 #[tokio::test]
 async fn incomplete_native_stream_and_redirect_are_rejected() {
     let server = MockServer::start().await;
-    let profile =
-        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
     let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
     Mock::given(path("/v1internal:streamGenerateContent")).respond_with(ResponseTemplate::new(200).set_body_raw("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}]}}\n\n","text/event-stream")).mount(&server).await;
     let res = client
-        .generate("p", "m", "fixture", b"{}", true, &[])
+        .generate("p", "m", "fixture", b"{}", true.into(), &[])
         .await
         .unwrap();
     let result = transport::events(
@@ -283,7 +285,7 @@ async fn incomplete_native_stream_and_redirect_are_rejected() {
         .await;
     assert!(
         client
-            .generate("p", "m", "fixture", b"{}", false, &[])
+            .generate("p", "m", "fixture", b"{}", false.into(), &[])
             .await
             .is_err()
     );
@@ -351,8 +353,9 @@ async fn compressed_response(status: u16, body: &[u8], media: &str) -> ResponseT
 async fn compressed_control_responses_keep_errors_and_decoded_size_limits() {
     use gateway_core::error::ProviderErrorKind;
     let server = MockServer::start().await;
-    let profile =
-        profile::default_profile(&ReleaseService::new(crate::support::profile::cache()).unwrap());
+    let profile = profile::default_profile(
+        &ReleaseService::new(crate::support::profile::cache(), std::env::temp_dir()).unwrap(),
+    );
     let client = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
     Mock::given(path("/v1internal:loadCodeAssist"))
         .respond_with(

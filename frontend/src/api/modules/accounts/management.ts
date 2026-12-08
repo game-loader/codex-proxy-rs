@@ -55,11 +55,12 @@ interface AccountListParams {
 export interface AccountConnectionUpdate {
   baseUrl?: string
   protocol?: 'responses' | 'messages'
-  transport: 'http' | 'prefer_websocket'
+  transport?: 'http' | 'prefer_websocket'
   apiKey?: string
 }
 
 interface AccountUpdateParam {
+  platformIcon?: string
   connection?: AccountConnectionUpdate
   outboundProxyId?: string
   accountId: string

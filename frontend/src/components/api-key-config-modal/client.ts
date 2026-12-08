@@ -1,11 +1,58 @@
+import type { ClientProfileProvider } from '@/providers/catalog'
 import { API_BASE_URL } from '@/api/constants'
-import { CODEX_DEFAULT_MODEL } from '@/utils/codex-config'
+import { buildCodexConfig, CODEX_DEFAULT_MODEL } from '@/utils/codex-config'
 
-export { buildCodexConfig, CODEX_WEBSOCKET_ENABLED_BY_DEFAULT } from '@/utils/codex-config'
+const clientPresets = {
+  openai: { app: 'codex', model: CODEX_DEFAULT_MODEL },
+  xai: { app: 'grokbuild', model: 'grok-4.7' },
+  antigravity: { app: 'agy', model: 'Gemini 4 Neon (High)' },
+} satisfies Record<ClientProfileProvider, { app: string, model: string }>
 
-interface CodexCcSwitchImportInput {
+interface SetupInput {
+  provider: ClientProfileProvider
   apiKey: string
-  baseUrl: string
+  root: string
+  websocketEnabled: boolean
+}
+
+export function buildClientConfig({ provider, root, apiKey, websocketEnabled }: SetupInput) {
+  const baseUrl = `${root}/v1`
+  if (provider === 'openai') {
+    return {
+      title: '~/.codex/config.toml',
+      text: buildCodexConfig({ apiKey, baseUrl, websocketEnabled }),
+    }
+  }
+  if (provider === 'xai') {
+    return {
+      title: '~/.grok/config.toml',
+      text: `[models]
+default = "cpr"
+
+[model.cpr]
+model = ${JSON.stringify(clientPresets.xai.model)}
+base_url = ${JSON.stringify(baseUrl)}
+api_key = ${JSON.stringify(apiKey)}
+api_backend = "responses"`,
+    }
+  }
+
+  return {
+    title: '~/.gemini/config/config.json',
+    text: JSON.stringify({
+      gateway: {
+        enabled: true,
+        url: root,
+        wireProtocol: 'genai',
+        apiKey,
+      },
+    }, null, 2),
+  }
+}
+
+interface CcSwitchImportInput {
+  provider: ClientProfileProvider
+  apiKey: string
   providerName: string
 }
 
@@ -42,16 +89,20 @@ function buildUsageScript(apiKey: string, baseUrl: string) {
 })`
 }
 
-export function buildCodexCcSwitchImportDeeplink(input: CodexCcSwitchImportInput): string {
-  const baseUrl = input.baseUrl.replace(/\/+$/, '')
+export function buildCcSwitchImportDeeplink(input: CcSwitchImportInput): string {
+  const root = resolveServiceRootUrl()
+  const baseUrl = `${root}/v1`
+  const endpoint = input.provider === 'antigravity'
+    ? root
+    : baseUrl
   // 导入端会重建 Codex 配置，只传连接信息和用量查询，不传无法保留的完整模板
   const entries: [string, string][] = [
     ['resource', 'provider'],
-    ['app', 'codex'],
-    ['model', CODEX_DEFAULT_MODEL],
+    ['app', clientPresets[input.provider].app],
+    ['model', clientPresets[input.provider].model],
     ['name', input.providerName],
-    ['homepage', baseUrl],
-    ['endpoint', baseUrl],
+    ['homepage', root],
+    ['endpoint', endpoint],
     ['apiKey', input.apiKey],
     ['usageEnabled', 'true'],
     [

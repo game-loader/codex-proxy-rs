@@ -120,7 +120,7 @@ impl NewApiSelector {
                     let (failure_rate, latency) = self
                         .account_feedback
                         .scheduling_signals(&self.provider_kind, account.id());
-                    let signals = scheduling
+                    let mut signals = scheduling
                         .signals()
                         .get(account.id())
                         .cloned()
@@ -128,6 +128,11 @@ impl NewApiSelector {
                             not_sent(ProviderErrorKind::ProviderInfrastructureUnavailable)
                         })?
                         .with_runtime_health(failure_rate, latency);
+                    signals.recent_requests = self.account_feedback.recent_requests(
+                        &self.provider_kind,
+                        account.id(),
+                        Some(model.as_str()),
+                    );
                     Ok(AccountCandidate {
                         // 中转站不上报账号并发上限
                         inherited_concurrency: None,
@@ -142,6 +147,7 @@ impl NewApiSelector {
                 excluded_accounts: context.excluded_accounts().clone(),
                 busy_accounts: Default::default(),
                 preferred_account: context.required_account().cloned(),
+                bound_session_account: None,
                 preferred_account_overrides_weight: false,
                 round_robin_cursor: scheduling.round_robin_cursor(),
                 eligibility: if diagnostic {

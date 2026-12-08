@@ -61,6 +61,7 @@ async fn explicit_service_dispatch_composes_once_and_preserves_native_transactio
         .unwrap();
     let typed: gateway_plugin_sdk::call::services::settings::RuntimeSettings =
         serde_json::from_value(through_registry).unwrap();
+    assert!(typed.provider_settings.is_empty());
     assert_eq!(typed.refresh_margin_seconds, 4321);
     // 返回层改写不是持久化写入；原 owner 保留真实配置事实
     assert_eq!(
@@ -78,14 +79,16 @@ async fn explicit_service_dispatch_composes_once_and_preserves_native_transactio
 
     let mut command = ReplaceRuntimeSettings::from(original);
     command.values.refresh_margin_seconds = 999;
-    command.values.openai_oauth_guardian_review_model = false;
-    command.values.openai_request_country = gateway_core::account::OpenAiRequestCountry::Custom {
-        country: "CA".into(),
-    };
-    for field in [
-        "openai_oauth_guardian_review_model",
-        "openai_request_country",
-    ] {
+    command
+        .values
+        .openai_request_settings
+        .oauth_guardian_review_model = false;
+    command.values.openai_request_settings.request_country =
+        gateway_core::settings::OpenAiRequestCountry::Custom {
+            country: "CA".into(),
+        };
+    {
+        let field = "openai_request_settings";
         let mut args = serde_json::to_value((mutation(), &command)).unwrap();
         args[1].as_object_mut().unwrap().remove(field);
         assert!(
@@ -105,10 +108,10 @@ async fn explicit_service_dispatch_composes_once_and_preserves_native_transactio
         )
         .await
         .unwrap();
-    let saved: gateway_admin::model::settings::RuntimeSettings =
+    let saved: gateway_plugin_sdk::call::services::settings::RuntimeSettings =
         serde_json::from_value(saved).unwrap();
-    assert_eq!(saved.values.refresh_margin_seconds, 1234);
-    assert!(saved.config_revision > command.expected_revision);
+    assert_eq!(saved.refresh_margin_seconds, 1234);
+    assert!(saved.config_revision.get() > command.expected_revision.get());
     let current = environment
         .store
         .admin_ports()
@@ -117,10 +120,15 @@ async fn explicit_service_dispatch_composes_once_and_preserves_native_transactio
         .await
         .unwrap();
     assert_eq!(current.values.refresh_margin_seconds, 1234);
-    assert!(!current.values.openai_oauth_guardian_review_model);
+    assert!(
+        !current
+            .values
+            .openai_request_settings
+            .oauth_guardian_review_model
+    );
     assert_eq!(
-        current.values.openai_request_country,
-        command.values.openai_request_country
+        current.values.openai_request_settings.request_country,
+        command.values.openai_request_settings.request_country
     );
     assert_eq!(
         core.snapshots()
@@ -292,10 +300,8 @@ async fn cli_service_callback_uses_the_same_public_settings_and_plugin_chain() {
         async fn fetch(
             &self,
             _: &gateway_admin::ports::pricing::PricingSourceScope,
-        ) -> Result<
-            gateway_admin::model::pricing::PricingSyncPreview,
-            gateway_admin::model::AdminError,
-        > {
+        ) -> Result<gateway_admin::ports::pricing::ExternalPrices, gateway_admin::model::AdminError>
+        {
             unreachable!("reading settings does not fetch external pricing")
         }
     }

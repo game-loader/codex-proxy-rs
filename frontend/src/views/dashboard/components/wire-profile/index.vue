@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { DashboardWireProfile } from '@/api'
-import { ZCard, ZEmpty, ZSegmented } from '@codex-proxy/ui'
+import { ZCard, ZEmpty } from '@codex-proxy/ui'
 
 import { Box, CheckCircle2, Monitor, RefreshCw, ShieldCheck, Terminal, TriangleAlert } from '@lucide/vue'
 
 import { computed, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { CLIENT_PROFILE_PROVIDER_IDS, formatProviderLabel, providerIcon } from '@/providers/catalog'
+import ProviderSelect from '@/components/ProviderSelect.vue'
+import { CLIENT_PROFILE_PROVIDER_IDS } from '@/providers/catalog'
 import { describeWireProfile } from './identity'
 
 const props = defineProps<{
@@ -17,22 +18,17 @@ const { t } = useI18n({ useScope: 'global' })
 
 const selectedProvider = shallowRef('')
 
-const providerOptions = computed(() => {
-  const providers = new Set([
+const providers = computed(() => [
+  ...new Set([
     ...CLIENT_PROFILE_PROVIDER_IDS,
     ...props.profiles.map(profile => profile.provider),
-  ])
-  return Array.from(providers, value => ({
-    label: formatProviderLabel(value),
-    value,
-    icon: providerIcon(value),
-  }))
-})
+  ]),
+])
 
 const activeProvider = computed({
-  get: () => providerOptions.value.some(option => option.value === selectedProvider.value)
+  get: () => providers.value.includes(selectedProvider.value)
     ? selectedProvider.value
-    : providerOptions.value[0]?.value ?? '',
+    : providers.value[0] ?? '',
   set: (value: string) => { selectedProvider.value = value },
 })
 
@@ -54,15 +50,6 @@ const versionParts = computed(() => {
   }
 })
 
-const releaseLabel = computed(() => {
-  const release = profile.value?.release
-  if (!release?.latestVersion)
-    return t('dashboard.clientIdentity.notChecked')
-  return release.latestBuild
-    ? `${release.latestVersion} · Build ${release.latestBuild}`
-    : release.latestVersion
-})
-
 const releaseStatus = computed(() => {
   const current = profile.value
   if (!current?.release) {
@@ -70,7 +57,6 @@ const releaseStatus = computed(() => {
       label: current?.attributes.some(item => item.key === 'version_policy' && item.value === 'fixed')
         ? t('dashboard.clientIdentity.customVersion')
         : t('dashboard.clientIdentity.active'),
-      title: t('dashboard.clientIdentity.activeDescription'),
       tone: 'bg-z-info-container text-z-info-on-container',
       icon: ShieldCheck,
     }
@@ -80,7 +66,6 @@ const releaseStatus = computed(() => {
   if (status === 'aligned') {
     return {
       label: identity.value?.alignedLabel,
-      title: t('dashboard.clientIdentity.upToDateDescription'),
       tone: 'bg-z-success-container text-z-success-on-container',
       icon: CheckCircle2,
     }
@@ -88,7 +73,6 @@ const releaseStatus = computed(() => {
   if (status === 'review_required') {
     return {
       label: t('dashboard.clientIdentity.updateAvailable'),
-      title: t('dashboard.clientIdentity.latestRelease', { releaseLabel: releaseLabel.value }),
       tone: 'bg-z-warning-container text-z-warning-on-container',
       icon: TriangleAlert,
     }
@@ -96,14 +80,12 @@ const releaseStatus = computed(() => {
   if (status === 'check_failed') {
     return {
       label: t('dashboard.clientIdentity.checkFailed'),
-      title: current.release.error || t('dashboard.clientIdentity.checkFailedDescription'),
       tone: 'bg-z-error-container text-z-error-on-container',
       icon: TriangleAlert,
     }
   }
   return {
     label: t('dashboard.clientIdentity.pending'),
-    title: t('dashboard.clientIdentity.pendingDescription'),
     tone: 'bg-z-cyan-container text-z-cyan-on-container',
     icon: RefreshCw,
   }
@@ -148,13 +130,11 @@ const runtimeEnvironment = computed(() => {
         <h2 class="m-0 pt-0.5 text-xl leading-[1.15] font-heavy text-z-text text-balance">
           {{ t('dashboard.clientIdentity.title') }}
         </h2>
-        <div v-if="providerOptions.length > 1" class="min-w-0 max-w-full overflow-x-auto">
-          <ZSegmented
+        <div v-if="providers.length > 1" class="min-w-0 max-w-full overflow-x-auto">
+          <ProviderSelect
             v-model="activeProvider"
             :aria-label="t('dashboard.clientIdentity.provider')"
-            :options="providerOptions"
-            :style="{ width: `${providerOptions.length * 40 + 4}px` }"
-            display="icon"
+            :providers="providers"
           />
         </div>
       </div>
@@ -178,12 +158,11 @@ const runtimeEnvironment = computed(() => {
               <span class="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-z-fill-tertiary">
                 <Box class="size-3.75 text-z-text-secondary" />
               </span>
-              <span class="truncate text-z-xs leading-none font-heavy" :title="profile.product">{{ profile.product }}</span>
+              <span class="truncate text-z-xs leading-none font-heavy">{{ profile.product }}</span>
             </div>
             <span
               class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-z-sm leading-none font-bold"
               :class="releaseStatus.tone"
-              :title="releaseStatus.title"
             >
               <component :is="releaseStatus.icon" class="size-3.5" />
               {{ releaseStatus.label }}
@@ -251,7 +230,7 @@ const runtimeEnvironment = computed(() => {
             v-if="verifiedLabel || checkedLabel"
             class="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[10px] leading-none font-emphasis text-z-text-quaternary"
           >
-            <span v-if="verifiedLabel" :title="profile.userAgent">{{ verifiedLabel }}</span>
+            <span v-if="verifiedLabel">{{ verifiedLabel }}</span>
             <span v-if="checkedLabel">{{ checkedLabel }}</span>
           </footer>
         </section>

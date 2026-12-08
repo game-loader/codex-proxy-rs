@@ -7,10 +7,8 @@ import { ZTable } from '@codex-proxy/ui'
 import { useI18n } from 'vue-i18n'
 import AccountPlanBadge from '@/components/account-plan-badge/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
-import {
-  usageAccountText,
-  usageUserAgent,
-} from './presenter'
+import { usageUserAgent } from './presenter'
+import UsageAccountCell from './UsageAccountCell.vue'
 import UsageBillingCell from './UsageBillingCell.vue'
 import UsageClientIpCell from './UsageClientIpCell.vue'
 import UsageErrorCell from './UsageErrorCell.vue'
@@ -50,7 +48,6 @@ const { t } = useI18n({ useScope: 'global' })
     <template #clientApiKeyName="{ displayValue }">
       <span
         class="block max-w-full truncate font-mono text-z-sm leading-none font-bold text-z-text"
-        :title="String(displayValue)"
       >
         {{ displayValue }}
       </span>
@@ -58,22 +55,16 @@ const { t } = useI18n({ useScope: 'global' })
 
     <template #provider="{ row }">
       <ProviderIconGroup
-        :provider="String(row.provider || '')"
+        :platform-icon="row.platformIcon" :provider="String(row.provider || '')"
         :authentication-kind="row.authenticationKind"
       />
     </template>
 
     <template #accountEmail="{ row }">
-      <span
-        class="block max-w-full truncate font-mono text-z-sm leading-none font-bold text-z-text"
-        :title="usageAccountText(row)"
-      >
-        {{ usageAccountText(row) }}
-      </span>
+      <UsageAccountCell :record="row" />
       <span
         v-if="row.accountNotes?.trim()"
         class="mt-1 block max-w-full truncate text-z-xs font-emphasis text-z-text-quaternary"
-        :title="row.accountNotes"
       >
         {{ row.accountNotes }}
       </span>
@@ -81,7 +72,7 @@ const { t } = useI18n({ useScope: 'global' })
 
     <template #accountPlanType="{ row }">
       <div
-        v-if="row.accountUpstreamPeer || row.authenticationKind === 'api_key' || row.accountPlanType"
+        v-if="row.accountUpstreamPeer || row.authenticationKind === 'api_key' || row.accountPlanTypeDisplay"
         class="-mx-3 flex min-w-0 justify-center"
       >
         <AccountPlanBadge
@@ -89,7 +80,7 @@ const { t } = useI18n({ useScope: 'global' })
           :authentication-kind="row.authenticationKind ?? undefined"
           :upstream-peer="row.accountUpstreamPeer"
           :plan-type="row.accountPlanType"
-          :plan-type-display="row.accountPlanTypeDisplay || row.accountPlanType || ''"
+          :plan-type-display="row.accountPlanTypeDisplay || ''"
           size="sm"
         />
       </div>

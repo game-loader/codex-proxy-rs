@@ -11,9 +11,10 @@ pub use crate::account::scope::{
 };
 pub use crate::identity::ProviderKind;
 pub use catalog::{
-    ContributedModel, ContributedModelAlias, ProviderCatalogGeneration, ProviderCatalogPort,
+    AccountModelMetadata, AgentModelListing, ContributedModel, ContributedModelAlias,
+    ExecutableModelMetadata, ModelMetadataSource, ProviderCatalogGeneration, ProviderCatalogPort,
     ProviderCatalogUnavailable, ProviderModelCapabilities, ProviderModelContent,
-    ProviderModelDescriptor, PublicModelDescriptor,
+    ProviderModelDescriptor, PublicModelDescriptor, ReasoningModelVariant,
 };
 pub use snapshot::RuntimeSnapshot;
 
@@ -22,7 +23,7 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
-use crate::account::{AccountSelectionPolicy, FastMode};
+use crate::account::AccountSelectionPolicy;
 use crate::operation::{CapabilityRequirements, Feature, OperationKind};
 use crate::validation::{IdentifierError, RoutingError, validate_text};
 
@@ -118,6 +119,12 @@ impl fmt::Display for UpstreamModelId {
     }
 }
 
+impl std::borrow::Borrow<str> for UpstreamModelId {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
 /// `runtime_settings.config_revision`
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConfigRevision(NonZeroU64);
@@ -147,12 +154,16 @@ pub enum SupportLevel {
 /// Provider 实时模型目录中的能力事实；不落 PostgreSQL
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelCapabilities {
-    operations: BTreeSet<OperationKind>,
+    operations: BTreeMap<OperationKind, Option<BTreeSet<crate::account::ProviderAccountId>>>,
     features: BTreeMap<Feature, SupportLevel>,
     max_output_tokens: Option<u64>,
     upstream_validates_features: bool,
-    generation_protocol: Option<&'static str>,
+    native_generation_protocols: BTreeSet<&'static str>,
     translated_generation_protocols: BTreeSet<&'static str>,
+    reasoning_variants: BTreeMap<String, ReasoningModelVariant>,
+    account_metadata: BTreeMap<crate::account::ProviderAccountId, AccountModelMetadata>,
+    native_web_search_helper: Option<&'static str>,
+    dedicated_web_search: Option<Arc<BTreeMap<crate::account::ProviderAccountId, UpstreamModelId>>>,
 }
 
 /// Provider 为客户端模型目录提供的展示与交互能力
@@ -420,13 +431,43 @@ impl PublicModelProfile {
 impl ModelCapabilities {
     #[must_use]
     pub fn new(operations: BTreeSet<OperationKind>, max_output_tokens: Option<u64>) -> Self {
+        Self::from_operations(
+            operations.into_iter().map(|kind| (kind, None)).collect(),
+            max_output_tokens,
+        )
+    }
+
+    /// 按账号声明各操作的支持范围，未声明该操作的账号不贡献原生能力
+    #[must_use]
+    pub fn from_operation_accounts(
+        accounts: BTreeMap<OperationKind, BTreeSet<crate::account::ProviderAccountId>>,
+        max_output_tokens: Option<u64>,
+    ) -> Self {
+        Self::from_operations(
+            accounts
+                .into_iter()
+                .filter(|(_, accounts)| !accounts.is_empty())
+                .map(|(kind, accounts)| (kind, Some(accounts)))
+                .collect(),
+            max_output_tokens,
+        )
+    }
+
+    fn from_operations(
+        operations: BTreeMap<OperationKind, Option<BTreeSet<crate::account::ProviderAccountId>>>,
+        max_output_tokens: Option<u64>,
+    ) -> Self {
         Self {
             operations,
             features: BTreeMap::new(),
             max_output_tokens,
             upstream_validates_features: false,
-            generation_protocol: None,
+            native_generation_protocols: BTreeSet::new(),
             translated_generation_protocols: BTreeSet::new(),
+            reasoning_variants: BTreeMap::new(),
+            account_metadata: BTreeMap::new(),
+            dedicated_web_search: None,
+            native_web_search_helper: None,
         }
     }
 
@@ -434,6 +475,51 @@ impl ModelCapabilities {
     pub fn with_feature(mut self, feature: Feature, support: SupportLevel) -> Self {
         self.features.insert(feature, support);
         self
+    }
+
+    /// 分组名只按请求明确声明的档位解析，不推测默认型号
+    #[must_use]
+    pub fn with_reasoning_variants(
+        mut self,
+        variants: BTreeMap<String, ReasoningModelVariant>,
+    ) -> Self {
+        self.reasoning_variants = variants;
+        self
+    }
+
+    #[must_use]
+    pub fn reasoning_variants(&self) -> &BTreeMap<String, ReasoningModelVariant> {
+        &self.reasoning_variants
+    }
+
+    #[must_use]
+    pub fn with_account_metadata(
+        mut self,
+        metadata: BTreeMap<crate::account::ProviderAccountId, AccountModelMetadata>,
+    ) -> Self {
+        self.account_metadata = metadata;
+        self
+    }
+
+    /// 声明托管搜索必须独立选型，空目录表示目前没有搜索目标
+    #[must_use]
+    pub fn with_dedicated_web_search(
+        mut self,
+        targets: BTreeMap<crate::account::ProviderAccountId, UpstreamModelId>,
+    ) -> Self {
+        self.dedicated_web_search = Some(Arc::new(targets));
+        self
+    }
+
+    /// 原生客户端用固定辅助型号发起独立搜索，目标来自 Provider 的账号搜索目录
+    #[must_use]
+    pub fn with_native_web_search_helper(
+        mut self,
+        model: &'static str,
+        targets: BTreeMap<crate::account::ProviderAccountId, UpstreamModelId>,
+    ) -> Self {
+        self.native_web_search_helper = Some(model);
+        self.with_dedicated_web_search(targets)
     }
 
     /// 将请求形态 feature 的最终合法性判断交给上游 wire API
@@ -445,8 +531,18 @@ impl ModelCapabilities {
 
     /// 声明原生生成协议；额外转换入口须显式登记，其他操作沿用各自的能力约束
     #[must_use]
-    pub const fn with_generation_protocol(mut self, protocol: &'static str) -> Self {
-        self.generation_protocol = Some(protocol);
+    pub fn with_generation_protocol(mut self, protocol: &'static str) -> Self {
+        self.native_generation_protocols = BTreeSet::from([protocol]);
+        self
+    }
+
+    /// 同一 Provider 可包含不同协议的账号，最终资格仍由账号选择器核对
+    #[must_use]
+    pub fn with_native_generation_protocols(
+        mut self,
+        protocols: impl IntoIterator<Item = &'static str>,
+    ) -> Self {
+        self.native_generation_protocols = protocols.into_iter().collect();
         self
     }
 
@@ -460,18 +556,43 @@ impl ModelCapabilities {
         self
     }
 
+    fn operation_accounts(
+        &self,
+        kind: OperationKind,
+    ) -> Option<&BTreeSet<crate::account::ProviderAccountId>> {
+        self.operations.get(&kind).and_then(Option::as_ref)
+    }
+
+    pub(crate) fn supports_generation_protocol(&self, protocol: &str) -> bool {
+        self.operations.contains_key(&OperationKind::Generate)
+            && (self.native_generation_protocols.is_empty()
+                || self.native_generation_protocols.contains(protocol)
+                || self.translated_generation_protocols.contains(protocol))
+    }
+
     fn match_operation(
         &self,
         operation: &crate::operation::Operation,
         requirements: &CapabilityRequirements,
     ) -> Option<BTreeSet<Feature>> {
+        if operation.requires_native_protocol()
+            && !self
+                .native_generation_protocols
+                .contains(operation.protocol())
+        {
+            return None;
+        }
         if matches!(operation, crate::operation::Operation::Generate(_))
-            && self.generation_protocol.is_some_and(|protocol| {
-                protocol != operation.protocol()
-                    && !self
-                        .translated_generation_protocols
-                        .contains(operation.protocol())
-            })
+            && !self.supports_generation_protocol(operation.protocol())
+        {
+            return None;
+        }
+        if matches!(operation, crate::operation::Operation::CountTokens(_))
+            && operation.protocol() != "token-count"
+            && !self.native_generation_protocols.is_empty()
+            && !self
+                .native_generation_protocols
+                .contains(operation.protocol())
         {
             return None;
         }
@@ -483,7 +604,7 @@ impl ModelCapabilities {
         &self,
         requirements: &CapabilityRequirements,
     ) -> Option<BTreeSet<Feature>> {
-        if !self.operations.contains(&requirements.operation())
+        if !self.operations.contains_key(&requirements.operation())
             || requirements
                 .requested_output_tokens()
                 .is_some_and(|requested| {
@@ -581,6 +702,7 @@ pub struct DirectAccountModel<'a> {
 /// 已绑定 Provider 的请求候选；模型端点携带真实上游模型，原生端点不虚构模型
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderCandidate {
+    dedicated_web_search: bool,
     provider: ProviderKind,
     requires_direct_authentication: bool,
     upstream_model: Option<UpstreamModelId>,
@@ -589,6 +711,12 @@ pub struct ProviderCandidate {
 }
 
 impl ProviderCandidate {
+    /// 搜索目标和账号范围已经由目录解析，Provider 依此选择上游请求类型
+    #[must_use]
+    pub const fn uses_dedicated_web_search(&self) -> bool {
+        self.dedicated_web_search
+    }
+
     /// 模型按直连账号身份选择，Provider 必须在发送前核对实际凭据。
     #[must_use]
     pub const fn requires_direct_authentication(&self) -> bool {
@@ -619,12 +747,14 @@ impl ProviderCandidate {
 /// 一次请求冻结的 Provider 尝试顺序
 #[derive(Debug, Clone)]
 pub struct RoutingPlan {
+    prompt_rewrite: Arc<crate::settings::prompt_rewrite::CompiledPromptRewrite>,
     account_error_protection: Arc<crate::account::CompiledAccountErrorProtection>,
     account_error_protection_revision: u64,
     request_body_limit: usize,
     max_retry_after: std::time::Duration,
     pricing: Arc<crate::metering::PricingOverrides>,
-    openai_request_country: crate::account::OpenAiRequestCountry,
+    openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
+    openai_request_settings: crate::settings::OpenAiRequestSettings,
     request_location: Option<crate::account::RequestLocation>,
     privacy: Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>>,
     config_revision: ConfigRevision,
@@ -636,6 +766,14 @@ pub struct RoutingPlan {
 }
 
 impl RoutingPlan {
+    #[must_use]
+    pub fn prompt_rewrite_rules(
+        &self,
+        provider: &ProviderKind,
+    ) -> Option<Arc<crate::settings::prompt_rewrite::ProviderPromptRules>> {
+        self.prompt_rewrite.for_provider(provider)
+    }
+
     #[must_use]
     pub const fn account_error_protection_revision(&self) -> u64 {
         self.account_error_protection_revision
@@ -662,11 +800,6 @@ impl RoutingPlan {
         Arc::clone(&self.pricing)
     }
 
-    #[must_use]
-    pub fn fast_mode(&self) -> FastMode {
-        self.account_scope.fast_mode()
-    }
-
     /// 本次请求冻结的已编译规则，重试不读取新的全局策略
     #[must_use]
     pub fn privacy(&self) -> Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>> {
@@ -680,8 +813,13 @@ impl RoutingPlan {
     }
 
     #[must_use]
-    pub const fn openai_request_country(&self) -> &crate::account::OpenAiRequestCountry {
-        &self.openai_request_country
+    pub const fn openai_websocket_pool(&self) -> &crate::settings::OpenAiWebSocketPoolSettings {
+        &self.openai_websocket_pool
+    }
+
+    #[must_use]
+    pub const fn openai_request_settings(&self) -> &crate::settings::OpenAiRequestSettings {
+        &self.openai_request_settings
     }
 
     #[must_use]

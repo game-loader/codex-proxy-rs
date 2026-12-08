@@ -15,9 +15,11 @@ use crate::support::{Fixture, context, request};
 async fn native_and_translated_requests_forward_business_headers_with_account_identity() {
     let server = MockServer::start().await;
     let fixture = Fixture::new(&server.uri());
-    let profile = crate::profile::default_profile(
-        &crate::profile::ReleaseService::new(crate::support::profile::cache()).unwrap(),
-    )
+    let profile = crate::profile::Selection::parse(&crate::profile::object(json!({
+        "client":"cli", "platform":"linux", "versionMode":"fixed", "clientVersion":"1.5.23"
+    })))
+    .unwrap()
+    .resolve("1.5.23", Some(1200034567))
     .frozen();
     let ctx = || {
         context(
@@ -48,10 +50,11 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
         "authorization",
         "cookie",
         "cookie2",
-        "user-agent",
         "x-goog-api-key",
         "x-goog-user-project",
         "x-goog-api-client",
+        "x-goog-ext-525006001-bin",
+        "x-api-key",
         "content-encoding",
         "content-length",
         "x-request-id",
@@ -63,6 +66,12 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
         .map(|name| json!([name, STANDARD.encode("forbidden")]))
         .collect();
     headers.extend([
+        // 下游客户端的管理员策略和认证类型不能覆盖当前账号的个人 OAuth 画像
+        json!([
+            "user-agent",
+            STANDARD
+                .encode("antigravity/cli/9.9.9 (auth_method=gateway; datacollection_opt_in=false)")
+        ]),
         json!(["x-business-extension", STANDARD.encode(b"first\x80")]),
         json!(["x-business-extension", STANDARD.encode("second")]),
         json!(["traceparent", STANDARD.encode("original-trace")]),
@@ -71,15 +80,11 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
     for (protocol, body) in [
         (
             gateway_protocol::genai::GENAI_PROTOCOL,
-            json!({"contents":[]}),
+            json!({"contents":[], "hasFingerprintSet":true, "has_fingerprint_set":true}),
         ),
         (
-            gateway_protocol::openai::OPENAI_PROTOCOL,
-            json!({"input":[]}),
-        ),
-        (
-            gateway_protocol::anthropic::ANTHROPIC_PROTOCOL,
-            json!({"messages":[]}),
+            gateway_protocol::chat_completions::CHAT_PROTOCOL,
+            json!({"model":"fixture-model","messages":[{"role":"user","content":"hello"}]}),
         ),
     ] {
         let input = super::affinity::session_request(protocol, body, metadata.clone());
@@ -97,7 +102,7 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
         Operation::CountTokens(TokenCountRequest::from_raw_json(
             RawJsonPayload::new(
                 gateway_protocol::genai::GENAI_PROTOCOL,
-                br#"{"contents":[]}"#.as_slice().into(),
+                br#"{"contents":[],"hasFingerprintSet":true}"#.as_slice().into(),
             )
             .unwrap()
             .with_context(metadata.as_object().unwrap().clone()),
@@ -114,8 +119,11 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
         .await
         .unwrap();
     let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), 3);
     for request in requests {
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        assert!(body["request"].get("hasFingerprintSet").is_none());
+        assert!(body["request"].get("has_fingerprint_set").is_none());
         let values: Vec<_> = request
             .headers
             .get_all("x-business-extension")
@@ -126,14 +134,12 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
         assert_eq!(request.headers["traceparent"], "original-trace");
         assert_eq!(request.headers["authorization"], "Bearer fixture-access");
         assert_eq!(request.headers["content-type"], "application/json");
-        assert!(
-            request.headers["user-agent"]
-                .to_str()
-                .unwrap()
-                .starts_with("antigravity/hub/")
+        assert_eq!(
+            request.headers["user-agent"],
+            "antigravity/cli/1.5.23 (aidev_client; os_type=linux; arch=amd64; cl=1200034567; auth_method=consumer)"
         );
         for name in forbidden {
-            if !matches!(name, "authorization" | "user-agent" | "content-length") {
+            if !matches!(name, "authorization" | "content-length") {
                 assert!(!request.headers.contains_key(name), "unexpected {name}");
             }
         }

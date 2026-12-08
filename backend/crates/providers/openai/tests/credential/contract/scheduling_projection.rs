@@ -39,6 +39,7 @@ async fn select(
 ) -> Result<provider_openai::credential::CodexCredentialLease, CredentialSelectionError> {
     selector
         .select(&SelectCodexCredential {
+            protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
             upstream_model: model,
             request_url: &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
             attempt,
@@ -50,8 +51,10 @@ async fn select(
 fn signal(in_flight: u32) -> AccountRuntimeSignals {
     AccountRuntimeSignals {
         in_flight,
+        recent_requests: 0,
         last_started_at: None,
         quota_reset_at: None,
+        daily_used_percent: None,
         quota_reset_windows: None,
         quota_remaining_rank: None,
         cooldown: None,
@@ -139,8 +142,8 @@ async fn changed_owner_and_lease_contention_refresh_the_complete_pool() {
 }
 
 #[tokio::test]
-async fn projection_is_isolated_by_client_scope_model_and_account_policy() {
-    for changed in ["client", "scope", "model", "concurrency"] {
+async fn projection_is_isolated_by_client_scope_model_protocol_and_account_policy() {
+    for changed in ["client", "scope", "model", "protocol", "concurrency"] {
         let store = Arc::new(MemoryAccountStore::default());
         create_account(&store, "acct_first", "test-first");
         create_account(&store, "acct_second", "test-second");
@@ -171,18 +174,24 @@ async fn projection_is_isolated_by_client_scope_model_and_account_policy() {
             scope,
             policy,
         );
-        let error = select(
-            &selector,
-            &attempt,
-            &key,
-            if changed == "model" {
-                "gpt-5.5"
-            } else {
-                "gpt-5.4"
-            },
-        )
-        .await
-        .unwrap_err();
+        let error = selector
+            .select(&SelectCodexCredential {
+                protocol: if changed == "protocol" {
+                    gateway_protocol::chat_completions::CHAT_PROTOCOL
+                } else {
+                    gateway_protocol::openai::OPENAI_PROTOCOL
+                },
+                upstream_model: if changed == "model" {
+                    "gpt-5.5"
+                } else {
+                    "gpt-5.4"
+                },
+                request_url: &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+                attempt: &attempt,
+                session_affinity_key: Some(&key),
+            })
+            .await
+            .unwrap_err();
         assert!(
             matches!(error, CredentialSelectionError::Store(_)),
             "{changed}: {error:?}"
@@ -490,6 +499,7 @@ async fn account_queue_timeout_can_reselect_for_preferred_and_sessionless_reques
         let ctx = projection_attempt("key_codex_contract", contract_account_scope(), policy);
         let key = ProviderSessionAffinityKey::try_new("queue-fallback").unwrap();
         let request = SelectCodexCredential {
+            protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
             upstream_model: "gpt-5.4",
             request_url: &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
             attempt: &ctx,
@@ -593,6 +603,7 @@ async fn movable_waiters_use_other_accounts_even_before_queue_promotion() {
                 assert!(head.as_mut().now_or_never().is_none());
             }
             let request = SelectCodexCredential {
+                protocol: gateway_protocol::openai::OPENAI_PROTOCOL,
                 upstream_model: "gpt-5.4",
                 request_url: &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
                 attempt: &attempt,

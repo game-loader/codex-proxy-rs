@@ -5,7 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::Utc;
 use gateway_admin::model::Revision;
-use gateway_admin::model::accounts::AccountRecord;
+use gateway_admin::model::accounts::{AccountRecord, ProviderAccountCapabilities};
 use gateway_admin::model::observability::{
     CalculatedBillingBreakdown, DashboardWireProfile, ProviderBillingInput,
 };
@@ -19,7 +19,8 @@ use gateway_admin::model::provider_credentials::{
 };
 use gateway_admin::ports::pricing::PricingCatalogSource;
 use gateway_admin::ports::provider::{
-    ProviderAdmin, ProviderAdminError, ProviderAdminErrorKind, ProviderUsagePricingInput,
+    AccountFactsChange, ProviderAdmin, ProviderAdminError, ProviderAdminErrorKind,
+    ProviderUsagePricingInput,
 };
 use gateway_core::account::{
     CredentialState, OpaqueProviderData, ProviderAccountId, ProviderAccountStore,
@@ -86,6 +87,17 @@ impl ProviderAdmin for NewApiAdminProvider {
         &self.provider_kind
     }
 
+    fn account_capabilities(
+        &self,
+        _account_id: &ProviderAccountId,
+        authentication_kind: &str,
+    ) -> ProviderAccountCapabilities {
+        ProviderAccountCapabilities {
+            credential_export: authentication_kind == AUTHENTICATION_KIND,
+            ..Default::default()
+        }
+    }
+
     fn evaluate_usage_pricing(
         &self,
         input: &ProviderUsagePricingInput,
@@ -123,7 +135,7 @@ impl ProviderAdmin for NewApiAdminProvider {
         self.catalog.invalidate();
     }
 
-    async fn account_facts_changed(&self, _account_ids: &[ProviderAccountId]) {
+    async fn account_facts_changed(&self, _change: AccountFactsChange<'_>) {
         self.catalog.invalidate();
     }
 
@@ -202,6 +214,7 @@ impl ProviderAdmin for NewApiAdminProvider {
                     ProviderAccountId::new(format!("acct_{}", Uuid::now_v7().simple()))
                         .map_err(|_| error(ProviderAdminErrorKind::Internal))?;
                 Ok(PreparedCredentialCreate {
+                    preserve_catalog_etag: None,
                     model_access: None,
                     outbound_proxy: command.default_outbound_proxy.clone(),
                     account_id,
@@ -282,6 +295,7 @@ impl ProviderAdmin for NewApiAdminProvider {
                 email: None,
                 plan_type: None,
                 preserve_profile: true,
+                preserve_catalog_etag: None,
                 preserve_credential_state: false,
                 preserve_access_token_expiry: false,
                 provider_material: document_of(credential),
@@ -327,17 +341,7 @@ impl ProviderAdmin for NewApiAdminProvider {
         &self,
         _request: ProviderQuotaRequest,
     ) -> Result<ProviderQuota, ProviderAdminError> {
-        Ok(ProviderQuota {
-            upstream: None,
-            plan_type: None,
-            observed_at: None,
-            refresh_token_expires_at: None,
-            windows: Vec::new(),
-            paused_windows: Vec::new(),
-            credits: None,
-            limit_reached: false,
-            provider_data: None,
-        })
+        Ok(ProviderQuota::default())
     }
 
     async fn models(

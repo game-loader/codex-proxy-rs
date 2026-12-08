@@ -2,6 +2,7 @@
 
 mod changes;
 mod steps;
+mod workspace;
 
 use gateway_core::settings::privacy::*;
 use provider_openai::transport::privacy::{compile, preview};
@@ -28,6 +29,33 @@ fn step(scope: PrivacyScope, selector: &str, action: PrivacyAction) -> PrivacySt
         case_insensitive: false,
         multi_line: false,
     }
+}
+
+pub(crate) fn workspace_rule(username: &str) -> PrivacyRule {
+    let mut configured = rule(
+        PrivacyScope::TurnMetadata,
+        "$.workspaces",
+        PrivacyAction::AnonymizeProject,
+    );
+    let mut rename = step(
+        PrivacyScope::TurnMetadata,
+        "$.workspaces",
+        PrivacyAction::RenameKey,
+    );
+    rename.pattern = Some(r"(?i)^((?:[a-z]:)?[/\\](?:home|users)[/\\])[^/\\]+([/\\])".into());
+    rename.replacement = format!("${{1}}{username}${{2}}");
+    configured.steps.push(rename);
+    for selector in [
+        "$.workspaces.*.associated_remote_urls",
+        "$.workspaces.*.latest_git_commit_hash",
+    ] {
+        configured.steps.push(step(
+            PrivacyScope::TurnMetadata,
+            selector,
+            PrivacyAction::RemoveField,
+        ));
+    }
+    configured
 }
 
 pub(crate) fn policy(rules: Vec<PrivacyRule>) -> CodexPrivacyPolicy {
@@ -64,9 +92,10 @@ fn privacy_removes_workspaces_from_every_copy_without_merging_metadata() {
         }),
     );
     request.turn_metadata = Some(header.to_string());
+    let unmatched = json!({"request_kind":"secondary","path":"/home/alex/项目"}).to_string();
     request.headers.insert(
         "x-codex-turn-metadata".into(),
-        vec![header.to_string(), header.to_string()],
+        vec![header.to_string(), header.to_string(), unmatched.clone()],
     );
     let output = preview(request).unwrap();
     assert_eq!(output.outcomes[0].matches, 7);
@@ -87,10 +116,13 @@ fn privacy_removes_workspaces_from_every_copy_without_merging_metadata() {
         .unwrap(),
         json!({"tool_namespaces_info":{"tools":["a"]}})
     );
-    assert!(
-        output.headers["x-codex-turn-metadata"]
-            .iter()
-            .all(|raw| !raw.contains("workspaces"))
+    assert_eq!(
+        output.headers["x-codex-turn-metadata"],
+        [
+            "{\"request_kind\":\"primary\"}",
+            "{\"request_kind\":\"primary\"}",
+            unmatched.as_str(),
+        ]
     );
 }
 
@@ -298,13 +330,21 @@ fn privacy_validates_regex_paths_captures_and_execution_limits() {
     let mut body = json!({"items":vec![json!({}); 10_001]});
     let original = body.clone();
     let error = policy
-        .apply(&mut body, &mut Default::default(), &mut None, &|| false)
+        .apply(&mut body, &mut Default::default(), &mut None, None, &|| {
+            false
+        })
         .unwrap_err();
     assert_eq!(error.reason, "规则执行步数超限");
     assert_eq!(body, original);
     assert!(
         policy
-            .apply(&mut json!({}), &mut Default::default(), &mut None, &|| true)
+            .apply(
+                &mut json!({}),
+                &mut Default::default(),
+                &mut None,
+                None,
+                &|| true
+            )
             .is_err()
     );
 }

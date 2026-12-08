@@ -104,10 +104,12 @@ impl RuntimeAccount {
 /// 全快照共享的账号、Provider 与分组反向索引
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeAccountDirectory {
+    pub schedules: super::duty::AccountSchedules,
     accounts: BTreeMap<ProviderAccountId, RuntimeAccount>,
     providers_with_accounts: BTreeSet<ProviderKind>,
     providers_by_group: BTreeMap<AccountGroupId, BTreeSet<ProviderKind>>,
     group_model_access: BTreeMap<AccountGroupId, AccountModelAccess>,
+    group_fast_modes: BTreeMap<AccountGroupId, FastMode>,
 }
 
 impl RuntimeAccountDirectory {
@@ -125,10 +127,12 @@ impl RuntimeAccountDirectory {
             }
         }
         Self {
+            schedules: Default::default(),
             accounts,
             providers_with_accounts,
             providers_by_group,
             group_model_access: BTreeMap::new(),
+            group_fast_modes: BTreeMap::new(),
         }
     }
 
@@ -138,6 +142,18 @@ impl RuntimeAccountDirectory {
         policies: BTreeMap<AccountGroupId, AccountModelAccess>,
     ) -> Self {
         self.group_model_access = policies;
+        self
+    }
+
+    #[must_use]
+    pub fn with_schedules(mut self, schedules: super::duty::AccountSchedules) -> Self {
+        self.schedules = schedules;
+        self
+    }
+
+    #[must_use]
+    pub fn with_group_fast_modes(mut self, policies: BTreeMap<AccountGroupId, FastMode>) -> Self {
+        self.group_fast_modes = policies;
         self
     }
 
@@ -288,7 +304,7 @@ impl ClientRoutingScope {
 pub struct FrozenAccountScope {
     allow_image_generation: bool,
     allow_subagents: bool,
-    fast_mode: FastMode,
+    fast_mode_override: Option<FastMode>,
     request_profiles: BTreeMap<ProviderKind, super::OpaqueProviderData>,
     directory: Arc<RuntimeAccountDirectory>,
     client_scope: ClientRoutingScope,
@@ -355,16 +371,34 @@ impl FrozenAccountScope {
         self
     }
 
-    /// Key 绑定分组的冻结 Fast 策略，与账号成员资格无关
+    /// 显式请求覆盖独立于分组策略；None 表示按选中账号的有效分组计算
     #[must_use]
-    pub const fn with_fast_mode(mut self, fast_mode: FastMode) -> Self {
-        self.fast_mode = fast_mode;
+    pub const fn with_fast_mode_override(mut self, fast_mode: Option<FastMode>) -> Self {
+        self.fast_mode_override = fast_mode;
         self
     }
 
     #[must_use]
-    pub const fn fast_mode(&self) -> FastMode {
-        self.fast_mode
+    pub const fn fast_mode_override(&self) -> Option<FastMode> {
+        self.fast_mode_override
+    }
+
+    /// 只合并当前 Key 授权该账号与模型的启用分组，换号仍使用同一冻结目录
+    #[must_use]
+    pub fn fast_mode_for_account(
+        &self,
+        account_id: &ProviderAccountId,
+        upstream_model: &str,
+    ) -> FastMode {
+        if let Some(mode) = self.fast_mode_override {
+            return mode;
+        }
+        let Some(account) = self.directory.account(account_id) else {
+            return FastMode::Default;
+        };
+        self.matching_groups(account, |access| access.allows(upstream_model))
+            .filter_map(|id| self.directory.group_fast_modes.get(id))
+            .fold(FastMode::Default, |mode, other| mode.merge(*other))
     }
 
     #[must_use]
@@ -376,7 +410,7 @@ impl FrozenAccountScope {
         Self {
             allow_image_generation: true,
             allow_subagents: true,
-            fast_mode: FastMode::Default,
+            fast_mode_override: None,
             request_profiles: BTreeMap::new(),
             directory,
             client_scope,
@@ -424,10 +458,15 @@ impl FrozenAccountScope {
     #[must_use]
     pub fn excluding_account(&self, account: ProviderAccountId) -> Self {
         let mut restricted = self.clone();
-        let mut excluded = self.excluded_account_ids.as_ref().clone();
-        excluded.insert(account);
-        restricted.excluded_account_ids = Arc::new(excluded);
+        restricted.exclude_accounts([account]);
         restricted
+    }
+
+    pub(crate) fn exclude_accounts(
+        &mut self,
+        accounts: impl IntoIterator<Item = ProviderAccountId>,
+    ) {
+        Arc::make_mut(&mut self.excluded_account_ids).extend(accounts);
     }
 
     #[must_use]
@@ -455,18 +494,31 @@ impl FrozenAccountScope {
         }
         match &self.client_scope {
             ClientRoutingScope::AllAccounts => true,
+            ClientRoutingScope::Restricted { .. } => {
+                self.matching_groups(account, accepts).next().is_some()
+            }
+        }
+    }
+
+    fn matching_groups<'a>(
+        &'a self,
+        account: &'a RuntimeAccount,
+        accepts: impl Fn(&AccountModelAccess) -> bool + 'a,
+    ) -> impl Iterator<Item = &'a AccountGroupId> {
+        let enabled = match &self.client_scope {
+            ClientRoutingScope::AllAccounts => None,
             ClientRoutingScope::Restricted {
                 enabled_group_ids, ..
-            } => account
-                .group_ids()
-                .intersection(enabled_group_ids)
-                .any(|id| {
-                    self.directory
-                        .group_model_access
-                        .get(id)
-                        .is_none_or(&accepts)
-                }),
-        }
+            } => Some(enabled_group_ids),
+        };
+        account.group_ids().iter().filter(move |id| {
+            enabled.is_some_and(|groups| groups.contains(*id))
+                && self
+                    .directory
+                    .group_model_access
+                    .get(*id)
+                    .is_none_or(&accepts)
+        })
     }
 
     #[must_use]
@@ -478,6 +530,18 @@ impl FrozenAccountScope {
     #[must_use]
     pub fn allows_unidentified_model(&self, account_id: &ProviderAccountId) -> bool {
         self.allows_with_policy(account_id, |access| access.allows_optional_model(None))
+    }
+
+    /// 同一个账号和授权该账号的同一个分组须同时允许请求型号和实际执行型号
+    pub(crate) fn allows_model_pair(
+        &self,
+        account: &ProviderAccountId,
+        requested: &str,
+        actual: &str,
+    ) -> bool {
+        self.allows_with_policy(account, |access| {
+            access.allows(requested) && access.allows(actual)
+        })
     }
 
     /// 只报告所有已启用绑定分组均明确拒绝模型的情况，空池沿用原路由错误
